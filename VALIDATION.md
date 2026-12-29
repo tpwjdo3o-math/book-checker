@@ -29,3 +29,4 @@
 - Git·gh 설치 및 활성 계정 tpwjdo3o-math의 인증 성공을 확인했습니다.
 - 사용자가 저장소 이름·Public 범위를 승인했습니다. https://github.com/tpwjdo3o-math/book-checker 의 main에 반영합니다.
 - 실제 사용자 XLSX, 키 설정 파일 `.env`, 임시 시험 출력, 신청 PDF는 Git에서 제외했습니다. 실제 원격 반영과 공개 사이트 상태는 완료 보고 시 확인합니다.
+- Pages 활성화 요청은 최초 자동 승인 검토에서 명시적 승인 부족으로 거절됐습니다. 이후 사용자가 GitHub Pages 활성화와 웹앱 공개를 명시적으로 승인해 main 루트 배포를 적용했습니다. 공유 주소: https://tpwjdo3o-math.github.io/book-checker/
