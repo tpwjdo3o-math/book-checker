@@ -1,0 +1,5 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {convertResponse,queryVariants,createLibrarySearch} from '../library-api.mjs';
+test('공식 필드에서만 서지정보를 변환',()=>{const r=convertResponse({response:{header:{resultCode:'00'},body:{items:{item:{DCTERMS_title:'책',DC_creator:'저자',BIBO_isbn:'123',DC_publisher:'출판사'}}}}});assert.equal(r[0].title,'책');assert.equal(r[0].author,'저자');assert.deepEqual(convertResponse({header:{resultCode:'03'}}),[]);assert.throws(()=>convertResponse({header:{resultCode:'30'}}));});
+test('검색어 완화는 최대 세 번이며 빈 검색어 제외',()=>{const v=queryVariants('별을 새는 교실');assert.ok(v.length<=3);assert.equal(v[0],'별을 새는 교실');assert.ok(v.every(Boolean));});
+test('동시·반복 검색 캐시 및 결과에 키 미포함',async()=>{let calls=0;const search=createLibrarySearch({key:'private-key',fetcher:async()=>{calls++;return {ok:true,text:async()=>JSON.stringify({header:{resultCode:'00'},body:{items:{item:Array.from({length:5},(_,i)=>({DCTERMS_title:'책'+i,DC_creator:'저자'}))}}})};}});const results=await Promise.all([search('제목'),search('제목')]);assert.equal(calls,1);assert.ok(!JSON.stringify(results).includes('private-key'));await search('제목');assert.equal(calls,1);});

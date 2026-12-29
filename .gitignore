@@ -1,0 +1,11 @@
+tmp/
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+vendor/*.tgz
+output/
+vendor/pdfjs/build/*.map
+vendor/pdfjs/build/*.min.mjs
+vendor/pdfjs/build/pdf.sandbox.mjs
