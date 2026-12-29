@@ -83,4 +83,4 @@ node --test tests/core.test.mjs
 
 ## 라이선스와 배포
 
-외부 라이브러리는 `vendor/`에 고정 버전으로 포함했으며 원문 라이선스를 보존했습니다. `THIRD_PARTY.md` 참고. API 키나 학생 자료를 커밋하지 마세요. GitHub 원격 생성·푸시·Pages 배포는 하지 않았습니다.
+외부 라이브러리는 `vendor/`에 고정 버전으로 포함했으며 원문 라이선스를 보존했습니다. `THIRD_PARTY.md` 참고. API 키나 학생 자료를 커밋하지 마세요. 사용자 확인 후 https://github.com/tpwjdo3o-math/book-checker 공개 저장소의 main 브랜치에 반영했습니다. Pages 활성화·배포 설정은 변경하지 않았습니다.
