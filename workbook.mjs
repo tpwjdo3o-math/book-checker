@@ -1,7 +1,17 @@
 const NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const list=(node,name)=>Array.from(node.getElementsByTagNameNS('*',name));
 const parse=s=>{const doc=new DOMParser().parseFromString(s,'application/xml');if(list(doc,'parsererror').length)throw Error('엑셀 XML 형식을 읽지 못했습니다.');return doc;};
+const compact=s=>String(s??'').replace(/\s+/g,'');
+const headers=new Set(['독서활동상황','독서목록','도서목록','책이름(저자)','도서명(저자)','독서활동']);
 export function columnName(index){let n=index+1,s='';while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}return s;}
+export function detectColumns(sheet){
+ const found={student:null,grade:null,subject:null,book:null},scores=new Map();
+ for(const c of sheet.cells){const v=compact(c.value);if(c.row<=40){if(['학번','학생구분','익명ID'].includes(v))found.student=c.col;else if(v==='번호'&&found.student===null)found.student=c.col;if(v==='학년')found.grade=c.col;if(['과목또는영역','과목','영역','교과','과목/영역'].includes(v))found.subject=c.col;if(headers.has(v))found.book=c.col;}
+   if(!headers.has(v)&&/[^()]+\([^()]+\)/.test(c.value))scores.set(c.col,(scores.get(c.col)||0)+1);
+ }
+ if(found.book===null&&scores.size)found.book=[...scores].sort((a,b)=>b[1]-a[1])[0][0];
+ return found;
+}
 function columnIndex(ref){return Array.from(ref.match(/^[A-Z]+/)?.[0]||'').reduce((a,c)=>a*26+c.charCodeAt(0)-64,0)-1;}
 export async function readWorkbook(file){
  const zip=await window.JSZip.loadAsync(await file.arrayBuffer());
@@ -24,21 +34,26 @@ export async function readWorkbook(file){
      const formula=list(c,'f').length>0,rich=type==='s'?shared[Number(v)]?.rich:list(c,'r').length>0;
      cells.push({address,row,col,value,formula,rich});data[row-1]??=[];data[row-1][col]=value;
    }
-   sheets.push({sheet:sheet.getAttribute('name'),path:filePath,xml,cells,data});
+   const merges=list(doc,'mergeCell').map(m=>m.getAttribute('ref')).filter(Boolean);
+   sheets.push({sheet:sheet.getAttribute('name'),path:filePath,xml,cells,data,merges});
  }
  return {zip,sheets,name:file.name};
 }
-export function columnText(sheet,col){
+export function columnText(sheet,col,mapping={}){
  const origins=new Map();let text='',line=1;
- for(const cell of sheet.cells.filter(c=>c.col===col&&c.value.trim()).sort((a,b)=>a.row-b.row)){
+ const byAddress=new Map(sheet.cells.map(c=>[c.address,c]));
+ const readContext=(row,col)=>{if(col===null||col===undefined||col==='')return '';const ref=columnName(Number(col))+row;let value=byAddress.get(ref)?.value;if(value!==undefined)return String(value).trim();for(const range of sheet.merges||[]){const [start,end=start]=range.split(':'),r1=Number(start.match(/\d+/)[0]),r2=Number(end.match(/\d+/)[0]),c1=columnIndex(start),c2=columnIndex(end);if(row>=r1&&row<=r2&&Number(col)>=c1&&Number(col)<=c2)return String(byAddress.get(start)?.value||'').trim();}return '';};
+ for(const cell of sheet.cells.filter(c=>c.col===col&&c.value.trim()&&!headers.has(compact(c.value))).sort((a,b)=>a.row-b.row)){
    const value=cell.value.replace(/\r\n?/g,'\n');const origin={...cell};
+   const studentKey=readContext(cell.row,mapping.student),gradeRaw=readContext(cell.row,mapping.grade),subject=readContext(cell.row,mapping.subject);
+   origin.context={studentKey,grade:/^[1-6](?:학년)?$/.test(compact(gradeRaw))?compact(gradeRaw).replace('학년',''):'',subject,sheet:sheet.sheet,address:cell.address};
    for(let n=0;n<value.split('\n').length;n++)origins.set(line+n,origin);
    text+=(text?'\n':'')+value;line+=value.split('\n').length;
  }
  return {text,origins};
 }
 export function attachOrigins(entries,origins){
- const cursors=new Map();for(const entry of entries){const cell=origins.get(entry.line);if(!cell)continue;const start=cell.value.indexOf(entry.original,cursors.get(cell.address)||0);if(start<0)continue;entry.origin={...cell,start,end:start+entry.original.length};cursors.set(cell.address,start+entry.original.length);}
+ const cursors=new Map();for(const entry of entries){const cell=origins.get(entry.line);if(!cell)continue;const start=cell.value.indexOf(entry.original,cursors.get(cell.address)||0);if(start<0)continue;entry.origin={...cell,start,end:start+entry.original.length};entry.context=cell.context;cursors.set(cell.address,start+entry.original.length);}
  return entries;
 }
 export function planChanges(entries,decisions){

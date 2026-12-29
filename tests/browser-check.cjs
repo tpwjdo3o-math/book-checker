@@ -10,6 +10,7 @@ const {chromium}=createRequire(__filename)(runtime);
  try{
  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
  const page=await browser.newPage({viewport:{width:1280,height:900},acceptDownloads:true});const errors=[];page.on('pageerror',e=>errors.push(String(e)));const requests=[];page.on('request',r=>requests.push(r.url()));
+ await page.route('**/config.js',route=>route.fulfill({contentType:'text/javascript',body:'window.BOOKCHECK_CONFIG={appsScriptUrl:""};'}));
  const base=`http://127.0.0.1:${server.address().port}`;await page.goto(base);await page.locator('#sample').click();await page.locator('#compare-button').click();
  if(await page.locator('.result').count()!==4)throw Error('Expected 4 results');await page.locator('.candidate button').first().click();
  if(!(await page.locator('#decision-status').textContent()).includes('1권 검토'))throw Error('selection failed');
