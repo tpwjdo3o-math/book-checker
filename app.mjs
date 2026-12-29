@@ -33,6 +33,14 @@ function renderDuplicates(){
  for(const group of duplicateState.groups){const box=el('article',undefined,'duplicate '+group.level);box.append(el('strong',group.level==='error'?'수정 필요 · 같은 학생·같은 학년 중복':group.level==='warning'?'중복 의심 · 제목은 같고 저자 확인 필요':'참고 확인 · 다른 학년의 중복 (금지 아님)'),el('p',`${group.title}(${group.author})`));const list=el('ul');for(const book of group.occurrences){const c=book.context;list.append(el('li',`학생 구분 ${c.studentKey} · ${c.grade}학년 · ${c.subject} · ${c.address||'위치 미연결'}`));}box.append(list);duplicateResults.append(box);}
 }
 function status(id,text){$(id).textContent=text;}
+async function lookupTitle(title,version,progress){
+ for(let attempt=0;attempt<3;attempt++){
+  try{return await searchLibrary(title);}catch(error){
+   if(attempt===2||!/1분 후|검색 요청이 많/.test(error.message))throw error;
+   for(let remaining=65;remaining>0;remaining--){if(version!==compareVersion)throw Error('검색 중단');status('reference-status',`${progress} · 공유 검색이 많아 ${remaining}초 후 자동으로 이어갑니다. 중단 버튼으로 멈출 수 있어요.`);await new Promise(resolve=>setTimeout(resolve,1000));}
+  }
+ }
+}
 function invalidate(){compareVersion++;ranked=[];decisions.clear();authorDrafts.clear();$('compare-button').disabled=false;stopButton.hidden=true;$('results').className='empty';$('results').textContent='목록이 바뀌었습니다. 후보 비교를 다시 실행해 주세요.';$('export').disabled=true;xlsxButton.disabled=true;status('decision-status','');renderDuplicates();}
 function renderEntries(){
   renderDuplicates();
@@ -105,7 +113,7 @@ $('compare-button').onclick=async()=>{
     const version=++compareVersion,results=[],cache=new Map();$('compare-button').disabled=true;stopButton.hidden=false;decisions.clear();$('export').disabled=true;xlsxButton.disabled=true;
     try{for(let i=0;i<entries.length;i++){
       if(version!==compareVersion)return;status('reference-status',`${i+1}/${entries.length}권 검색 중 · 책 제목만 서버로 전송합니다.`);let books=cache.get(entries[i].title);
-      if(!books){const data=await searchLibrary(entries[i].title);books=data.books.filter(b=>/[가-힣]/.test(b.title)).map(b=>{const raw=b.author||'',needsReview=!/[가-힣]/.test(raw)||/[A-Za-z]/.test(raw)||raw.includes(' / ');return needsReview?{...b,relatedPeople:raw,author:'',authorNeedsReview:true}:b;});cache.set(entries[i].title,books);}
+      if(!books){const data=await lookupTitle(entries[i].title,version,`${i+1}/${entries.length}권`);books=data.books.filter(b=>/[가-힣]/.test(b.title)).map(b=>{const raw=b.author||'',needsReview=!/[가-힣]/.test(raw)||/[A-Za-z]/.test(raw)||raw.includes(' / ');return needsReview?{...b,relatedPeople:raw,author:'',authorNeedsReview:true}:b;});cache.set(entries[i].title,books);}
       results.push(rankCandidates(entries[i],books));
     }if(version!==compareVersion)return;ranked=results;renderResults();$('export').disabled=false;status('reference-status','국립중앙도서관 검색 완료 · 검색어별 첫 50건 안에서 비교했습니다. 후보가 없으면 제목을 고쳐 다시 찾아보세요. 저자·판본은 직접 확인해 주세요.');
     }catch(error){if(version===compareVersion){ranked=[];$('results').className='empty';$('results').textContent='검색을 완료하지 못했습니다. 원문을 수정하지 않았습니다.';status('reference-status',error.message);}}
