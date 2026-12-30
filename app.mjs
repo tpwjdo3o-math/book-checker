@@ -1,168 +1,163 @@
-import {parseEntries,rankCandidates,parseCSV,csvCell,demoCatalog} from './core.mjs';
-import {readWorkbook,columnText,attachOrigins,planChanges,correctedWorkbook,detectColumns,columnName} from './workbook.mjs';
+import {parseCSV,parseEntries,normalize} from './core.mjs';
+import {readWorkbook,planChanges,correctedWorkbook,columnName} from './workbook.mjs';
 import {getBackendStatus,searchLibrary} from './backend.mjs';
 import {findDuplicates} from './duplicates.mjs';
-const $=id=>document.getElementById(id);
-let entries=[],ranked=[],decisions=new Map(),reference=[],sheets=[],busy=false,revision=0;
-let excludedEntries=[],unparsedCount=0,pendingHasDuplicateErrors=false;
-let workbook=null,sourceSelection=null,pendingChanges=[],compareVersion=0,modeTouched=false;
-const authorDrafts=new Map();
-const apiOption=new Option('국립중앙도서관 검색 · 서버 키 설정 필요','api');apiOption.disabled=true;$('mode').prepend(apiOption);
-const stopButton=document.createElement('button');stopButton.className='quiet';stopButton.textContent='검색 중단';stopButton.hidden=true;stopButton.onclick=()=>{compareVersion++;stopButton.hidden=true;$('compare-button').disabled=false;status('reference-status','검색을 중단했습니다. 원문은 그대로 남아 있습니다.');};$('compare-button').after(stopButton);
-getBackendStatus().then(s=>{if(!s?.configured)return;apiOption.disabled=false;apiOption.textContent='국립중앙도서관 · 실제 검색';if(!modeTouched)$('mode').value='api';document.querySelector('.notice').replaceChildren(el('strong','국립중앙도서관 검색 연결됨'),el('p','실제 검색에서는 확인한 도서 제목만 검색 서버로 보냅니다. 학생 정보는 미리 지워 주세요. 한글 저자 표기를 확인하기 어려운 항목은 자동 정정하지 않습니다.'));}).catch(error=>{status('reference-status',error.message);});
-const xlsxButton=elButton();
-$('sample').addEventListener('click',()=>{modeTouched=true;excludedEntries=[];unparsedCount=0;},{capture:true});
-$('file').addEventListener('change',()=>{excludedEntries=[];unparsedCount=0;},{capture:true});
-$('reset').addEventListener('click',()=>{excludedEntries=[];unparsedCount=0;},{capture:true});
-$('reference-file').addEventListener('change',()=>{modeTouched=true;},{capture:true});
-function elButton(){const b=document.createElement('button');b.id='export-xlsx';b.className='primary';b.textContent='선택 항목 반영 · 수정본 XLSX';b.disabled=true;$('export').parentNode.append(b);return b;}
-const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
-const contextControls=el('details',undefined,'context-controls');contextControls.append(el('summary','중복검사용 학생·학년·과목 열 확인'));
-contextControls.append(el('p','현재 선택한 시트에서 학생 구분 값이 같은 행을 같은 학생으로 비교합니다. 다른 학년에서도 같은 학생을 가리키는 번호·익명 ID인지 확인하세요. 이 정보는 검색 서버로 보내지 않습니다.','hint'));
-const contextGrid=el('div',undefined,'context-grid');
-for(const [id,name] of [['student-column','학생 구분 · 번호/익명 ID'],['grade-column','학년'],['subject-column','과목 또는 영역']]){const label=el('label',name),select=el('select');select.id=id;label.append(select);contextGrid.append(label);}
-contextControls.append(contextGrid);$('use-column').before(contextControls);
-const duplicateSection=el('section',undefined,'card');duplicateSection.id='duplicates';duplicateSection.append(el('span','DUPLICATE CHECK','eyebrow'),el('h2','공통·교과 중복 확인'),el('p','공통은 담임, 교과는 해당 교과 선생님이 기재하는 영역입니다. 학생별로 같은 학년의 공통·교과 및 교과끼리 중복은 수정 필요로 표시합니다. 다른 학년 사이의 중복은 금지하지 않고 참고 확인만 표시합니다.','hint'));
-const duplicateSummary=el('p',undefined,'hint'),duplicateResults=el('div',undefined,'empty');duplicateSummary.id='duplicate-summary';duplicateResults.id='duplicate-results';duplicateSection.append(duplicateSummary,duplicateResults);$('compare').before(duplicateSection);
-let duplicateState={groups:[],unchecked:0,errorCount:0,warningCount:0,infoCount:0};
-function renderDuplicates(){
- duplicateState=findDuplicates([...entries,...excludedEntries],decisions);duplicateResults.replaceChildren();duplicateResults.className=duplicateState.groups.length?'':'empty';
- duplicateSummary.textContent=`같은 학년 수정 필요 ${duplicateState.errorCount}건 · 저자 확인 ${duplicateState.warningCount}건 · 다른 학년 참고 ${duplicateState.infoCount}건`+(duplicateState.unchecked?` · 정보 미연결로 미검사 ${duplicateState.unchecked}권`:'')+(unparsedCount?` · 분리 확인 필요 ${unparsedCount}줄 (일부 기재 미검사)`:'')+(excludedEntries.length?` · 검색에서 제외한 ${excludedEntries.length}권도 중복 검사에는 포함`:'');
- if(!entries.length&&!excludedEntries.length){duplicateResults.textContent='도서 목록을 추출하면 학생·학년·과목별로 확인합니다.';return;}
- if(!duplicateState.groups.length){duplicateResults.textContent=duplicateState.unchecked?'연결된 정보 안에서는 중복이 발견되지 않았습니다. 미검사 항목의 학생·학년·과목 열을 확인해 주세요.':'현재 입력과 선택한 수정 결과에서는 중복이 발견되지 않았습니다.';return;}
- for(const group of duplicateState.groups){const box=el('article',undefined,'duplicate '+group.level);box.append(el('strong',group.level==='error'?'수정 필요 · 같은 학생·같은 학년 중복':group.level==='warning'?'중복 의심 · 제목은 같고 저자 확인 필요':'참고 확인 · 다른 학년의 중복 (금지 아님)'),el('p',`${group.title}(${group.author})`));const list=el('ul');for(const book of group.occurrences){const c=book.context;list.append(el('li',`학생 구분 ${c.studentKey} · ${c.grade}학년 · ${c.subject} · ${c.address||'위치 미연결'}`));}box.append(list);duplicateResults.append(box);}
+import {prepareSheet,assess,hasISBN,recordText,studentGroups} from './batch.mjs';
+const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+let records=[],entries=[],decisions=new Map(),checks=new Map(),workbook=null,run=0,busy=false,tab='all';
+const catalogCache=new Map();
+const ready=getBackendStatus().then(s=>{if(!s?.configured)throw Error('검색 서버의 인증키 설정을 확인해 주세요.');$('connection').textContent='국립중앙도서관 검색 연결됨';return true;}).catch(e=>{$('connection').textContent=e.message;return false;});
+function message(text){$('file-status').textContent=text;}
+function issue(text){$('import-issues').append(el('p',text,'issue'));}
+function markBusy(value){busy=value;$('stop').hidden=!value;$('retry').hidden=value||!entries.length;$('file').disabled=value;$('export-xlsx').disabled=value||!workbook||!decisions.size;}
+function contextLabel(record){const c=record.context||{};return [c.grade?c.grade+'학년':'학년 미확인',c.subject||'과목 미확인'].join(' · ');}
+function recommendation(entry){return checks.get(entry.index)||{state:'pending',candidates:[]};}
+function changed(entry){const d=decisions.get(entry.index);return !!d&&(d.title!==entry.title||d.author!==entry.author);}
+function duplicates(){
+ // A number can repeat on another sheet (another class). Keep those students separate.
+ return findDuplicates(entries.map(e=>({...e,context:{...e.context,studentKey:e.context?.studentKey?e.context.sheet+' / '+e.context.studentKey:''}})),decisions);
 }
-function status(id,text){$(id).textContent=text;}
-async function lookupTitle(title,version,progress){
- for(let attempt=0;attempt<3;attempt++){
-  try{return await searchLibrary(title);}catch(error){
-   if(attempt===2||!/1분 후|검색 요청이 많/.test(error.message))throw error;
-   for(let remaining=65;remaining>0;remaining--){if(version!==compareVersion)throw Error('검색 중단');status('reference-status',`${progress} · 공유 검색이 많아 ${remaining}초 후 자동으로 이어갑니다. 중단 버튼으로 멈출 수 있어요.`);await new Promise(resolve=>setTimeout(resolve,1000));}
+async function copy(text,button){
+ const box=button.parentElement;let note=box.querySelector('.copy-status');if(!note){note=el('span','','copy-status');note.setAttribute('role','status');box.append(note);}
+ try{await navigator.clipboard.writeText(text);note.textContent='복사했어요';}catch{const area=el('textarea');area.value=text;area.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px';document.body.append(area);area.select();const ok=document.execCommand('copy');area.remove();note.textContent=ok?'복사했어요':'복사 권한을 허용하거나 아래 문장을 드래그해 복사해 주세요.';}
+}
+function copyBox(text,label){const box=el('div',undefined,'copy-box');box.append(el('div',label,'copy-label'),el('p',text));const button=el('button','복사','primary');button.disabled=busy;button.onclick=()=>copy(text,button);box.append(button);return box;}
+function markedOriginal(record,problemIndices){
+ const p=el('p',undefined,'book-list');let cursor=0;
+ for(const entry of [...record.entries].sort((a,b)=>a.origin.start-b.origin.start)){
+  const o=entry.origin;p.append(document.createTextNode(record.original.slice(cursor,o.start)));
+  const c=recommendation(entry),span=el('span',record.original.slice(o.start,o.end),'book '+(c.state==='ok'?'ok':c.state==='typo'?'typo':'unknown')+(problemIndices.has(entry.index)?' problem':''));
+  span.title=c.state==='ok'?'ISBN이 있는 서지정보와 제목·저자 일치':c.state==='typo'?'오타 의심 · 아래 추천 수정안 확인':c.state==='pending'?'검색 대기 중':'일치 여부 확인 못함';p.append(span);cursor=o.end;
+ }p.append(document.createTextNode(record.original.slice(cursor)));return p;
+}
+function render(){
+ const root=$('student-results');root.replaceChildren();$('workspace').hidden=!records.length;if(!records.length)return;
+ const dup=duplicates(),problemIndices=new Set(dup.groups.filter(g=>g.level==='error').flatMap(g=>g.occurrences.map(e=>e.index)));
+ const groups=studentGroups(records),counts={ok:0,typo:0,unknown:0,pending:0};for(const e of entries)counts[recommendation(e).state]++;
+ const unidentified=groups.filter(g=>!g.number).length;
+ $('summary').className='summary';$('summary').textContent=`학생 ${groups.length-unidentified}명${unidentified?' · 번호 미확인 '+unidentified+'개 기록':''} · ${entries.length}권 | 일치 ${counts.ok} · 오타 의심 ${counts.typo} · 확인 못함 ${counts.unknown} · 대기 ${counts.pending} | 같은 학년 중복 ${dup.errorCount} · 다른 학년 참고 ${dup.infoCount}`;
+ let shown=0;
+ for(const group of groups){
+  const indices=new Set(group.records.flatMap(r=>r.entries.map(e=>e.index))),groupDup=dup.groups.filter(g=>g.occurrences.some(e=>indices.has(e.index)));
+  const needs=group.records.some(r=>r.issues.length||!r.context.studentKey||!r.context.grade||!r.context.subject||r.entries.some(e=>recommendation(e).state!=='ok'))||groupDup.length;
+  if(tab==='errors'&&!needs)continue;shown++;
+  const card=el('article',undefined,'student');card.dataset.student=group.number;
+  const head=el('div',undefined,'student-head'),title=el('div');title.append(el('h3',group.number?`${group.number}번`:'번호를 확인하지 못한 기록'),el('p',`${group.sheet} · ${group.records.length}개 독서기록`));head.append(title);card.append(head);
+  if(!group.number)card.append(el('p','학생 번호를 읽지 못해 다른 기록과 합치지 않았습니다. 원본 위치로 확인해 주세요.','issue'));
+  for(const record of group.records){
+   const row=el('section',undefined,'record');row.dataset.address=record.origin.address;
+   row.append(el('h4',contextLabel(record)),el('div',`${record.origin.address} · ${record.entries.length}권`,'record-meta'));
+   if(tab!=='copy'){
+    row.append(el('div','입력된 독서기록','record-meta'),markedOriginal(record,problemIndices));
+    for(const entry of record.entries){
+     const check=recommendation(entry);if(check.state==='ok'||check.state==='pending')continue;
+     const note=el('div',undefined,'recommendation');note.append(el('p',entry.original,'before'));
+     if(check.candidate){
+      const b=check.candidate,d=decisions.get(entry.index);note.append(el('p',`→ 아마 ${b.title}(${b.author}) 아닐까요?`,'after'),el('small',`ISBN ${b.isbn} · ${b.publisher||'출판사 미제공'}`));
+      const toggle=el('button',d?'추천 대신 원문 유지':'추천 수정안 되살리기','quiet');toggle.disabled=busy;toggle.onclick=()=>{if(decisions.has(entry.index))decisions.delete(entry.index);else decisions.set(entry.index,{...b,state:'후보 선택'});render();};note.append(el('p',d?'아래 복사할 목록에 이 추천을 반영했어요.':'원문을 유지하고 있어요.','hint'),toggle);
+     }else{
+      note.append(el('p',check.error?'검색하지 못했어요. 원문을 유지합니다.':'확실한 추천을 찾지 못했어요. 원문을 유지합니다.','after'));
+      note.append(el('p',check.error||'ISBN 또는 한글 저자 정보가 부족하거나 여러 책이 비슷합니다. 오류로 확정하지 않습니다.','hint'));
+      if(check.candidates?.length){const detail=el('details'),summary=el('summary','비슷한 검색 결과 참고');detail.append(summary);for(const b of check.candidates)detail.append(el('p',`${b.title}(${b.author||'저자 미제공'}) · ISBN ${b.isbn||'미제공'}${hasISBN(b.isbn)?'':' · ISBN 확인 안 됨'}`));note.append(detail);}
+     }row.append(note);
+    }
+   }
+   for(const reason of new Set(record.issues))row.append(el('p',`일부 항목을 읽지 못했어요: ${reason} 해당 부분은 원문 그대로 남겼습니다.`,'issue'));
+   if(!record.context.grade||!record.context.subject)row.append(el('p','학년·과목 정보가 부족해 이 기록의 중복 검사는 일부 수행하지 못했습니다.','hint'));
+   row.append(copyBox(recordText(record,decisions),record.entries.some(changed)?'추천을 반영한 목록 · 확인 후 복사':'복사할 독서목록 · 원문 유지'));card.append(row);
   }
+  for(const d of groupDup){const note=el('div',undefined,'duplicate-note '+d.level);note.append(el('strong',d.level==='error'?'수정 필요 · 같은 학년의 도서 중복':d.level==='info'?'참고 확인 · 다른 학년의 도서 중복 (금지 아님)':'중복 의심 · 제목은 같고 저자 확인 필요'),el('p',`${d.title}(${d.author})`),el('p',d.occurrences.map(e=>`${e.context.grade}학년 ${e.context.subject} (${e.context.address})`).join(' ↔ ')));card.append(note);}
+  if(tab==='copy'&&group.records.length>1){const combined=group.records.map(r=>`${contextLabel(r)}\n${recordText(r,decisions)}`).join('\n\n');card.append(copyBox(combined,'이 학생의 모든 기록 · 학년/과목 표시 포함'));}
+  root.append(card);
  }
+ if(!shown)root.append(el('p','확인이 필요한 학생이 없습니다.','empty'));
+ $('export-xlsx').disabled=busy||!workbook||!decisions.size;
 }
-function invalidate(){compareVersion++;ranked=[];decisions.clear();authorDrafts.clear();$('compare-button').disabled=false;stopButton.hidden=true;$('results').className='empty';$('results').textContent='목록이 바뀌었습니다. 후보 비교를 다시 실행해 주세요.';$('export').disabled=true;xlsxButton.disabled=true;status('decision-status','');renderDuplicates();}
-function renderEntries(){
-  renderDuplicates();
-  $('count').textContent=`${entries.length}권`;$('entries').replaceChildren();$('entries').className=entries.length?'':'empty';
-  if(!entries.length){$('entries').textContent='아직 추출된 책이 없어요.';return;}
-  entries.forEach((book,i)=>{const row=el('div',undefined,'entry');row.append(el('span',String(i+1).padStart(2,'0'),'entry-number'));
-    for(const [key,name] of [['title','책이름'],['author','저자']]){const label=el('label',name),input=el('input');input.value=book[key];input.maxLength=500;input.setAttribute('aria-label',`${i+1}번째 ${name}`);input.addEventListener('input',()=>{book[key]=input.value;invalidate();});label.append(input);row.append(label);}
-    const remove=el('button','검색 제외','quiet remove');remove.setAttribute('aria-label',`${i+1}번째 책 검색에서 제외 · 원본과 중복 검사는 유지`);remove.onclick=()=>{excludedEntries.push(entries.splice(i,1)[0]);invalidate();renderEntries();};row.append(remove);if(book.context){const c=book.context;row.append(el('span',`${c.address} · 학생 구분 ${c.studentKey||'미연결'} · ${c.grade?c.grade+'학년':'학년 미연결'} · ${c.subject||'과목 미연결'}`,'entry-context'));}$('entries').append(row);
-  });
+for(const button of document.querySelectorAll('[data-tab]'))button.onclick=()=>{tab=button.dataset.tab;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',String(b===button));$('student-results').setAttribute('aria-labelledby',button.id);render();};
+const tabs=[...document.querySelectorAll('[role=tab]')];tabs.forEach((b,i)=>b.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?tabs.length-1:(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;tabs[next].focus();tabs[next].click();});
+function activate(data){
+ records=data;entries=[];checks.clear();decisions.clear();
+ for(const record of records)for(const entry of record.entries){entry.index=entries.length;entries.push(entry);}
+ if(entries.length>500)throw Error('한 번에 최대 500권까지 처리합니다. 파일을 나누어 올려 주세요.');
+ if(!records.length)throw Error('독서목록을 찾지 못했습니다. 번호·학년·과목·독서활동 상황이 있는 엑셀 양식을 사용해 주세요.');
+ render();
 }
-$('extract').onclick=()=>{
-  const result=parseEntries($('input').value);excludedEntries=[];unparsedCount=result.issues.length;entries=result.books;if(sourceSelection&&$('input').value===sourceSelection.text)attachOrigins(entries,sourceSelection.origins);invalidate();renderEntries();$('issues').replaceChildren();
-  if(workbook&&(!sourceSelection||$('input').value!==sourceSelection.text))$('issues').append(el('p','붙여넣기 칸의 내용을 바꾸어 원본 셀 연결이 해제되었습니다. 엑셀 수정본이 필요하면 선택한 열을 다시 가져오고 추출해 주세요.','issue'));
-  result.issues.forEach(issue=>{const address=sourceSelection?.origins.get(issue.line)?.address;$('issues').append(el('p',`${address||issue.line+'번째 줄'}: ${issue.reason}`,'issue'));});
-  if(entries.length>500){entries=entries.slice(0,500);renderEntries();$('issues').append(el('p','한 번에 최대 500권을 처리합니다. 나머지는 나누어 가져와 주세요.','issue'));}
-  status('file-status',`${entries.length}권 추출 · 분리 확인 필요 ${result.issues.length}줄`);
-};
-$('sample').onclick=()=>{revision++;workbook=null;sourceSelection=null;$('input').value='별을 새는 교실(김탐구)\n숲에서 찾은 질문(이관찰)\n내일의 작은 도서관(박기럭)\n기준 목록에 없는 책(미확인)';$('mode').value='demo';$('file').value='';sheets=[];$('sheet-options').hidden=true;status('file-status','연습용 가상 도서 예시입니다. 실제 도서 정보가 아닙니다.');$('extract').click();};
-async function loadSheet(){
-  const sheet=sheets[Number($('sheet').value)];if(!sheet)return;const rows=sheet.data||[];
-  const width=sheet.cells?sheet.cells.reduce((m,c)=>Math.max(m,c.col+1),0):Math.min(100,Math.max(0,...rows.slice(0,100).filter(Boolean).map(r=>r.length)));
-  $('column').replaceChildren(new Option('도서 목록이 있는 열을 선택하세요',''));
-  for(let i=0;i<width;i++){let n=i+1,s='';while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}const preview=rows.slice(0,3).map(r=>String(r[i]??'').slice(0,30)).filter(Boolean).join(' / ');$('column').append(new Option(`${s}열 · ${preview}`,String(i)));}
-  contextControls.hidden=!workbook;
-  const detected=sheet.cells?detectColumns(sheet):{};
-  for(const [id,key] of [['student-column','student'],['grade-column','grade'],['subject-column','subject']]){const select=$(id);select.replaceChildren(new Option('미연결',''));for(let i=0;i<width;i++)select.append(new Option(`${columnName(i)}열`,String(i)));select.value=detected[key]===null||detected[key]===undefined?'':String(detected[key]);}
-  if(detected.book!==null&&detected.book!==undefined){$('column').value=String(detected.book);const option=$('column').selectedOptions[0];if(option)option.textContent=`추천 · ${columnName(detected.book)}열 · 도서 목록`;}contextControls.open=!!workbook;
+async function lookup(title,token){
+ for(let attempt=0;attempt<3;attempt++)try{return await searchLibrary(title);}catch(e){if(token!==run)throw Error('중단');if(attempt===2||!/1분 후|검색 요청이 많/.test(e.message))throw e;for(let n=65;n>0;n--){if(token!==run)throw Error('중단');message(`공유 검색이 많아 ${n}초 후 자동으로 이어갑니다.`);await new Promise(r=>setTimeout(r,1000));}}
 }
-$('sheet').onchange=loadSheet;
-$('use-column').onclick=()=>{if($('column').value===''){status('file-status','먼저 도서 목록 열을 선택해 주세요.');return;}const sheet=sheets[Number($('sheet').value)],col=Number($('column').value),mapping={student:$('student-column').value,grade:$('grade-column').value,subject:$('subject-column').value};sourceSelection=workbook?{...columnText(sheet,col,mapping),sheet}:null;$('input').value=sourceSelection?sourceSelection.text:sheet.data.map(row=>String(row[col]??'')).filter(Boolean).join('\n');excludedEntries=[];unparsedCount=0;invalidate();entries=[];renderEntries();status('file-status',workbook?'원본 셀 위치와 학생·학년·과목 열을 연결했습니다. 그대로 추출한 뒤 아래 제목·저자 입력칸에서 검토해 주세요.':'선택한 열을 가져왔습니다. 도서 항목을 추출해 주세요.');};
-async function readPDF(file,token){
-  const pdfjs=await import('./vendor/pdfjs/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc=new URL('./vendor/pdfjs/build/pdf.worker.mjs',import.meta.url).href;
-  const task=pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,cMapUrl:new URL('./vendor/pdfjs/cmaps/',import.meta.url).href,cMapPacked:true,standardFontDataUrl:new URL('./vendor/pdfjs/standard_fonts/',import.meta.url).href});
-  let pdf;try{
-    pdf=await task.promise;if(pdf.numPages>100)throw Error('PDF는 한 번에 100쪽까지 처리합니다. 독서 목록 쪽만 따로 저장해 주세요.');const pages=[];
-    for(let p=1;p<=pdf.numPages;p++){if(token!==revision)return null;status('file-status',`PDF ${p}/${pdf.numPages}쪽 읽는 중…`);const page=await pdf.getPage(p);const content=await page.getTextContent();let lines=[],line='',lastY=null;
-      for(const item of content.items){if(!('str' in item))continue;const y=item.transform?.[5];if(lastY!==null&&Math.abs(y-lastY)>4&&line){lines.push(line);line='';}line+=item.str+(item.str&&!item.str.endsWith(' ')?' ':'');lastY=y;if(item.hasEOL){lines.push(line);line='';lastY=null;}}
-      if(line)lines.push(line);pages.push(lines.join('\n'));page.cleanup();
-    }const text=pages.join('\n\n');if(!text.trim())throw Error('텍스트를 찾지 못했습니다. 스캔 PDF는 OCR 처리 후 가져오거나 목록을 직접 붙여넣어 주세요.');return text;
-  }finally{await task.destroy();}
+async function search(token){
+ markBusy(true);render();if(!await ready){markBusy(false);message('검색 서버에 연결하지 못했습니다. 새로고침 후 다시 시도해 주세요.');render();return;}
+ try{
+  for(let i=0;i<entries.length;i++){
+   if(token!==run)return;const e=entries[i];message(`${i+1}/${entries.length}권 검색 중 · ${e.context?.studentKey||'번호 미확인'}번 · ${e.title}`);
+   try{
+    let result=catalogCache.get(e.title);
+    if(!result){result=(await lookup(e.title,token)).books||[];if(token!==run)return;catalogCache.set(e.title,result);}
+    let assessment=assess(e,result);
+    // Full-title searches cannot find many typos. Try an overlapping title fragment.
+    if(assessment.state==='unknown'&&normalize(e.title).length>=3&&/[가-힣]/.test(e.title)){
+     const compact=e.title.replace(/\s+/g,''),variants=[compact.slice(0,-1),compact.slice(1)].filter(v=>v.length>=2);
+     for(const variant of [...new Set(variants)]){
+      if(token!==run)return;let extra=catalogCache.get(variant);if(!extra){extra=(await lookup(variant,token)).books||[];if(token!==run)return;catalogCache.set(variant,extra);}
+      const seen=new Set();result=[...result,...extra].filter(b=>{const key=JSON.stringify([b.title,b.author,b.isbn]);if(seen.has(key))return false;seen.add(key);return true;});assessment=assess(e,result);if(assessment.state!=='unknown')break;
+     }
+    }
+    if(token!==run)return;checks.set(e.index,assessment);if(assessment.state==='typo')decisions.set(e.index,{...assessment.candidate,state:'후보 선택'});
+   }catch(error){if(token!==run)return;checks.set(e.index,{state:'unknown',candidates:[],error:error.message});}
+   render();
+  }
+  if(token===run)message('일괄 검색을 마쳤습니다. 학생별 수정안을 확인하고 복사하세요. 확인 못한 항목은 원문을 유지했습니다.');
+ }finally{if(token===run){markBusy(false);render();}}
+}
+function csvSheet(rows,name){return {sheet:name,data:rows,merges:[],cells:rows.flatMap((row,r)=>row.map((value,c)=>({address:columnName(c)+(r+1),row:r+1,col:c,value:String(value),formula:false,rich:false})))};}
+async function pdfRecords(file,token){
+ const pdfjs=await import('./vendor/pdfjs/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc=new URL('./vendor/pdfjs/build/pdf.worker.mjs',import.meta.url).href;
+ const task=pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,cMapUrl:new URL('./vendor/pdfjs/cmaps/',import.meta.url).href,cMapPacked:true,standardFontDataUrl:new URL('./vendor/pdfjs/standard_fonts/',import.meta.url).href});
+ try{
+  const doc=await task.promise;if(doc.numPages>100)throw Error('PDF는 최대 100쪽까지 읽습니다.');const output=[];
+  for(let p=1;p<=doc.numPages;p++){
+   if(token!==run)return [];const page=await doc.getPage(p),content=await page.getTextContent(),items=content.items.filter(i=>i.str?.trim()),lines=[];
+   for(const item of items){const y=item.transform[5];let line=lines.find(l=>Math.abs(l.y-y)<4);if(!line){line={y,items:[]};lines.push(line);}line.items.push(item);}
+   lines.sort((a,b)=>b.y-a.y);for(const line of lines)line.items.sort((a,b)=>a.transform[4]-b.transform[4]);
+   const header=lines.find(l=>l.items.some(i=>/독서활동|독서목록|도서목록/.test(i.str))&&l.items.some(i=>/번호/.test(i.str)));
+   if(header){
+    const columns=header.items.map(i=>({x:i.transform[4],label:i.str.replace(/\s/g,'')})).filter(i=>/번호|학년$|과목|영역|독서활동|독서목록|도서목록/.test(i.label));
+    const rows=[columns.map(c=>c.label)];
+    for(const line of lines.filter(l=>l.y<header.y-4)){
+     const row=columns.map(()=> '');for(const item of line.items){let idx=columns.findLastIndex(c=>item.transform[4]>=c.x-4);if(idx>=0)row[idx]+=(row[idx]?' ':'')+item.str;}
+     const bc=columns.findIndex(c=>/독서활동|독서목록|도서목록/.test(c.label)),sc=columns.findIndex(c=>c.label==='번호');
+     if(row[bc]?.includes('(')||row[bc]?.includes('）')||rows.length>1&&row[bc]){
+      if(sc>=0&&/^\d+$/.test(row[sc].trim()))rows.push(row);else if(rows.length>1){for(let c=0;c<row.length;c++)if(row[c])rows.at(-1)[c]+=(rows.at(-1)[c]?' ':'')+row[c];}else rows.push(row);
+     }
+    }
+    const sheet=csvSheet(rows,'PDF');const prepared=prepareSheet(sheet);if(prepared)for(const r of prepared.records){r.id=`PDF${p}!${r.origin.address}`;r.origin.address=`${p}쪽 ${r.origin.address}`;r.context.address=r.origin.address;output.push(r);}
+   }else{
+    let n=0;for(const line of lines){const text=line.items.map(i=>i.str).join(' ');if(!text.includes('('))continue;const parsed=parseEntries(text);if(!parsed.books.length)continue;const address=`${p}쪽 ${++n}번째 기록`,context={studentKey:'',grade:'',subject:'',sheet:'PDF',address},origin={address,value:text,context},record={id:address,sheet:{sheet:'PDF'},origin,context,original:text,entries:[],issues:parsed.issues.map(i=>i.reason)};let cursor=0;for(const e of parsed.books){const start=text.indexOf(e.original,cursor);if(start<0)continue;e.origin={...origin,start,end:start+e.original.length};e.context=context;cursor=e.origin.end;record.entries.push(e);}output.push(record);}
+   }page.cleanup();
+  }return output;
+ }finally{await task.destroy();}
 }
 $('file').onchange=async()=>{
-  const file=$('file').files[0];if(!file)return;const token=++revision;busy=true;workbook=null;sourceSelection=null;$('extract').disabled=true;$('use-column').disabled=true;$('sample').disabled=true;sheets=[];$('sheet-options').hidden=true;invalidate();entries=[];renderEntries();$('issues').replaceChildren();$('input').value='';
-  try{
-    if(file.size>20*1024*1024)throw Error('20 MB 이하 파일을 선택해 주세요.');let text=null;
-    if(/\.xlsx$/i.test(file.name)){
-      const data=await readWorkbook(file);if(token!==revision)return;workbook=data;sheets=data.sheets;
-      $('sheet').replaceChildren(...sheets.map((s,i)=>new Option(s.sheet,String(i))));$('sheet-options').hidden=false;await loadSheet();status('file-status','시트와 도서 목록 열을 선택해 주세요.');
-    }else if(/\.csv$/i.test(file.name)){
-      sheets=[{sheet:'CSV',data:parseCSV(await file.text())}];if(token!==revision)return;$('sheet').replaceChildren(new Option('CSV','0'));$('sheet-options').hidden=false;await loadSheet();status('file-status','UTF-8 CSV를 읽었습니다. 도서 목록 열을 선택해 주세요.');
-    }else if(/\.pdf$/i.test(file.name))text=await readPDF(file,token);
-    else throw Error('XLSX, CSV 또는 텍스트 PDF 파일을 선택해 주세요.');
-    if(token!==revision)return;if(text!==null){$('input').value=text;status('file-status','PDF 텍스트를 가져왔습니다. 독서 목록 외 내용을 지운 뒤 추출해 주세요.');}
-  }catch(error){if(token===revision)status('file-status',`파일을 읽지 못했어요: ${error.message}`);}
-  finally{if(token===revision){busy=false;$('extract').disabled=false;$('use-column').disabled=false;$('sample').disabled=false;}}
+ const file=$('file').files[0];if(!file)return;const token=++run;records=[];entries=[];checks.clear();decisions.clear();workbook=null;$('import-issues').replaceChildren();$('workspace').hidden=true;markBusy(true);message('파일과 학생 번호를 자동으로 읽는 중…');
+ try{
+  if(file.size>20*1024*1024)throw Error('20 MB 이하 파일을 사용해 주세요.');let data=[];
+  if(/\.xlsx$/i.test(file.name)){workbook=await readWorkbook(file);if(token!==run)return;for(const sheet of workbook.sheets){const found=prepareSheet(sheet);if(found)data.push(...found.records);}}
+  else if(/\.csv$/i.test(file.name)){const sheet=csvSheet(parseCSV(await file.text()),'CSV'),found=prepareSheet(sheet);if(found)data=found.records;}
+  else if(/\.pdf$/i.test(file.name))data=await pdfRecords(file,token);
+  else throw Error('XLSX, CSV 또는 텍스트 PDF 파일을 올려 주세요.');
+  if(token!==run)return;activate(data);if(records.some(r=>!r.context.studentKey))issue('번호를 읽지 못한 기록은 따로 표시했습니다. 학생별 자동 구분은 번호가 남아 있는 엑셀 양식이 가장 정확합니다.');
+  if(studentGroups(records).some(g=>g.number)&&new Set(records.map(r=>r.sheet.sheet)).size>1)issue('다른 시트의 같은 번호는 다른 학생으로 구분합니다. 학년 간 중복을 보려면 같은 학생의 여러 학년 기록을 같은 시트에 넣어 주세요.');
+  await search(token);
+ }catch(e){if(token===run){records=[];entries=[];checks.clear();decisions.clear();workbook=null;message(e.message);markBusy(false);render();}}
 };
-$('mode').onchange=()=>{modeTouched=true;invalidate();};
-$('reference-file').onchange=async()=>{
-  const file=$('reference-file').files[0];if(!file)return;const token=revision;
-  try{if(file.size>5*1024*1024)throw Error('기준 CSV는 5 MB 이하로 선택해 주세요.');const rows=parseCSV(await file.text());if(token!==revision)return;const headers=(rows.shift()||[]).map(s=>s.trim().toLowerCase());const t=headers.indexOf('title'),a=headers.indexOf('author');if(t<0||a<0)throw Error('첫 행에 title,author 열이 필요합니다.');const p=headers.indexOf('publisher'),isbn=headers.indexOf('isbn');
-    const nonempty=rows.filter(r=>r.some(v=>v.trim()));if(nonempty.length>10000)throw Error('기준 목록은 최대 10,000건입니다.');if(nonempty.some(r=>!r[t]?.trim()||!r[a]?.trim()))throw Error('모든 기준 항목에 title과 author 값이 있어야 합니다.');
-    reference=nonempty.map(r=>({title:r[t].trim(),author:r[a].trim(),publisher:r[p]?.trim()||'',isbn:r[isbn]?.trim()||'',source:'사용자 기준 목록 · 공식 검증 전'}));$('mode').value='reference';invalidate();status('reference-status',`기준 목록 ${reference.length}건을 읽었습니다. 이 목록 자체의 정확성은 별도로 확인해 주세요.`);
-  }catch(error){status('reference-status',error.message);}
+$('stop').onclick=()=>{run++;markBusy(false);message('검색을 중단했습니다. 검색하지 못한 기록은 원문으로 남아 있습니다.');render();};
+$('retry').onclick=()=>{checks.clear();decisions.clear();search(++run);};
+$('reset').onclick=()=>{run++;records=[];entries=[];decisions.clear();checks.clear();workbook=null;$('file').value='';$('import-issues').replaceChildren();markBusy(false);$('workspace').hidden=true;message('파일을 선택해 주세요.');};
+$('export-xlsx').onclick=async()=>{
+ const token=run,source=workbook,exportDecisions=new Map(decisions);const button=$('export-xlsx');button.disabled=true;
+ try{
+  let output=source,blob,changedCells=0;
+  for(const sheet of source.sheets){if(token!==run)return;const map=new Map();entries.forEach((e,i)=>{if(e.context?.sheet===sheet.sheet&&exportDecisions.has(i))map.set(i,exportDecisions.get(i));});const plan=planChanges(entries,map);if(plan.blocked.length)throw Error(plan.blocked.join(' / '));if(!plan.changes.length)continue;changedCells+=plan.changes.length;blob=await correctedWorkbook(output,sheet,plan.changes);output={...output,zip:await window.JSZip.loadAsync(await blob.arrayBuffer())};}
+  if(token!==run)return;if(!blob)throw Error('반영할 수정안이 없습니다.');const a=el('a'),url=URL.createObjectURL(blob);a.href=url;a.download=source.name.replace(/\.xlsx$/i,'')+'_추천수정안.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(`${changedCells}개 셀을 반영한 추천 수정안을 저장했습니다. 원본은 그대로입니다. 중복·미확인 항목을 확인해 주세요.`);
+ }catch(e){message('엑셀 저장: '+e.message);}finally{if(token===run)button.disabled=false;}
 };
-$('compare-button').onclick=async()=>{
-  authorDrafts.clear();
-  if(!entries.length){status('reference-status','먼저 도서 항목을 추출해 주세요.');return;}
-  if(entries.some(b=>!b.title.trim()||!b.author.trim())){status('reference-status','모든 항목의 책이름과 저자를 채워 주세요.');return;}
-  if($('mode').value==='api'){
-    const version=++compareVersion,results=[],cache=new Map();$('compare-button').disabled=true;stopButton.hidden=false;decisions.clear();$('export').disabled=true;xlsxButton.disabled=true;
-    try{for(let i=0;i<entries.length;i++){
-      if(version!==compareVersion)return;status('reference-status',`${i+1}/${entries.length}권 검색 중 · 책 제목만 서버로 전송합니다.`);let books=cache.get(entries[i].title);
-      if(!books){const data=await lookupTitle(entries[i].title,version,`${i+1}/${entries.length}권`);books=data.books.filter(b=>/[가-힣]/.test(b.title)).map(b=>{const raw=b.author||'',needsReview=!/[가-힣]/.test(raw)||/[A-Za-z]/.test(raw)||raw.includes(' / ');return needsReview?{...b,relatedPeople:raw,author:'',authorNeedsReview:true}:b;});cache.set(entries[i].title,books);}
-      results.push(rankCandidates(entries[i],books));
-    }if(version!==compareVersion)return;ranked=results;renderResults();$('export').disabled=false;status('reference-status','국립중앙도서관 검색 완료 · 검색어별 첫 50건 안에서 비교했습니다. 후보가 없으면 제목을 고쳐 다시 찾아보세요. 저자·판본은 직접 확인해 주세요.');
-    }catch(error){if(version===compareVersion){ranked=[];$('results').className='empty';$('results').textContent='검색을 완료하지 못했습니다. 원문을 수정하지 않았습니다.';status('reference-status',error.message);}}
-    finally{if(version===compareVersion){$('compare-button').disabled=false;stopButton.hidden=true;}}return;
-  }
-  const catalog=$('mode').value==='demo'?demoCatalog:reference;if(!catalog.length){status('reference-status','기준 CSV를 먼저 불러와 주세요.');return;}
-  ranked=entries.map(e=>rankCandidates(e,catalog));decisions.clear();renderResults();$('export').disabled=false;status('reference-status',$('mode').value==='demo'?'연습용 가상 도서와 비교한 결과입니다. 실제 서지 검증 결과가 아닙니다.':'사용자가 제공한 기준 목록과 비교했습니다. 국립중앙도서관 검색 결과가 아닙니다.');
-};
-function renderResults(){
-  $('results').replaceChildren();$('results').className='';
-  entries.forEach((entry,i)=>{
-    const candidates=ranked[i],chosen=decisions.get(i);const card=el('article',undefined,'result');const exact=candidates.some(b=>b.exact);
-    card.append(el('span',exact?'기준 목록과 표기 일치':candidates.length?'확인이 필요해요':'후보 없음 · 오류 여부 미확인','badge'+(exact?' exact':'')),el('h3',`${i+1}. ${entry.title}(${entry.author})`),el('p',`가져온 원문: ${entry.original}`,'original'));
-    if(candidates.length&&!exact)card.append(el('p','혹시 이 책일까요? 제목과 저자를 함께 확인해 주세요.','hint'));
-    candidates.forEach((b,j)=>{
-      const draftKey=`${i}:${j}`,candidateAuthor=authorDrafts.get(draftKey)||b.author;
-      const item=el('div',undefined,'candidate'+(chosen?.index===j?' chosen':'')),info=el('div');info.append(el('strong',`${b.title}(${candidateAuthor||'저자 확인 필요'})`),el('p',`${b.publisher||'출판사 미제공'} · ISBN ${b.isbn||'미제공'}`),el('p',b.source),el('span',`제목 유사도 ${Math.round(b.titleScore*100)} · 저자 유사도 ${Math.round(b.authorScore*100)} / 100`,'score'));
-      if(b.sourceUrl){const sourceLink=el('a','제공처 안내');sourceLink.href=b.sourceUrl;sourceLink.target='_blank';sourceLink.rel='noopener noreferrer';info.append(sourceLink);}
-      const validAuthor=b.authorNeedsReview?(/[가-힣]/.test(candidateAuthor)&&!/[A-Za-z]/.test(candidateAuthor)):!!candidateAuthor;
-      const btn=el('button',!validAuthor?'저자 확인 필요':chosen?.index===j?'수정 후보 선택됨':'이 책으로 수정',chosen?.index===j?'primary':'secondary');btn.disabled=!validAuthor;btn.setAttribute('aria-pressed',String(chosen?.index===j));
-      if(b.authorNeedsReview){
-        info.append(el('p','원저자·역자가 섞였거나 영문 인명만 있어 한글 저자명을 확정하지 못했어요. 확인한 경우에만 입력해 주세요.','hint'));
-        const details=el('details'),summary=el('summary','제공된 관련 인명 보기');details.append(summary,el('p',b.relatedPeople||'미제공'));info.append(details);
-        const label=el('label','확인한 한글 원저자명'),input=el('input');input.maxLength=100;input.value=authorDrafts.get(draftKey)||'';input.placeholder='책의 저자 표기를 확인한 뒤 입력';input.setAttribute('aria-label',`${i+1}번째 책 ${j+1}번째 후보의 확인한 한글 원저자명`);input.oninput=()=>{const value=input.value.trim();authorDrafts.set(draftKey,value);if(decisions.get(i)?.index===j){decisions.delete(i);item.classList.remove('chosen');btn.className='secondary';btn.setAttribute('aria-pressed','false');renderDuplicates();xlsxButton.disabled=!Array.from(decisions.values()).some(d=>d.state==='후보 선택');status('decision-status','저자 입력이 바뀌었습니다. 확인한 저자로 다시 선택해 주세요.');}btn.disabled=!/[가-힣]/.test(value)||/[A-Za-z]/.test(value);btn.textContent=btn.disabled?'저자 확인 필요':'확인한 저자로 수정';};label.append(input);info.append(label);
-      }
-      btn.onclick=()=>{const author=authorDrafts.get(draftKey)||b.author;if(!author||(b.authorNeedsReview&&(!/[가-힣]/.test(author)||/[A-Za-z]/.test(author))))return;decisions.set(i,{index:j,title:b.title,author,isbn:b.isbn,publisher:b.publisher,authorSource:b.authorNeedsReview?'사용자 확인':'서지정보',state:'후보 선택'});renderResults();};item.append(info,btn);card.append(item);
-    });
-    const tools=el('div',undefined,'result-tools');const keep=el('button','원문 유지','quiet');keep.onclick=()=>{decisions.set(i,{title:entry.title,author:entry.author,state:'원문 유지'});renderResults();};
-    const defer=el('button','판단 보류','quiet');defer.onclick=()=>{decisions.set(i,{state:'판단 보류'});renderResults();};const clear=el('button','선택 해제','quiet');clear.onclick=()=>{decisions.delete(i);renderResults();};tools.append(keep,defer,clear);if(chosen)tools.append(el('span',chosen.state==='후보 선택'?`선택: ${chosen.title}(${chosen.author})`:chosen.state));card.append(tools);$('results').append(card);
-  });status('decision-status',`${entries.length}권 중 ${decisions.size}권 검토 표시 · 미검토 ${entries.length-decisions.size}권`);xlsxButton.disabled=!workbook||!sourceSelection||!Array.from(decisions.values()).some(d=>d.state==='후보 선택');renderDuplicates();
-}
-$('export').onclick=()=>{
-  if(!ranked.length)return;renderDuplicates();const rows=[['번호','원문','입력 책이름','입력 저자','상태','선택 책이름','선택 저자','선택 표기','출판사','ISBN','비교 기준','저자 확인 방식','학생 구분','학년','과목 또는 영역','원본 셀','중복 확인']];
-  entries.forEach((e,i)=>{const d=decisions.get(i),c=e.context||{},duplicates=duplicateState.groups.filter(g=>g.occurrences.some(b=>b.index===i)).map(g=>g.level==='error'?'같은 학년 중복 · 수정 필요':g.level==='info'?'다른 학년 중복 · 참고 확인':'동명 도서 · 저자 확인');rows.push([i+1,e.original,e.title,e.author,d?.state||'미검토',d?.title||'',d?.author||'',d?.title?`${d.title}(${d.author})`:'',d?.publisher||'',d?.isbn||'',$('mode').value==='api'?'국립중앙도서관':$('mode').value==='demo'?'연습용 가상 도서':'사용자 기준 목록 · 공식 검증 전',d?.authorSource||'',c.studentKey||'',c.grade||'',c.subject||'',c.address||'',duplicates.join(' / ')]);});
-  const blob=new Blob(['\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=el('a');link.href=url;link.download='책맞춤_검토결과.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('decision-status','검토 결과를 다운로드했습니다. 미검토·보류 항목도 포함됩니다.');
-};
-$('reset').onclick=()=>{revision++;busy=false;workbook=null;sourceSelection=null;pendingChanges=[];$('xlsx-dialog').close();entries=[];reference=[];sheets=[];ranked=[];decisions.clear();for(const id of ['input','file','reference-file'])$(id).value='';$('sheet-options').hidden=true;$('mode').value='demo';$('issues').replaceChildren();for(const id of ['file-status','reference-status','decision-status'])status(id,'');$('extract').disabled=false;$('use-column').disabled=false;$('sample').disabled=false;invalidate();renderEntries();};
-xlsxButton.onclick=()=>{
- try{renderDuplicates();const plan=planChanges(entries,decisions);pendingChanges=plan.changes;pendingHasDuplicateErrors=duplicateState.errorCount>0;$('xlsx-preview').replaceChildren();
-   if(pendingHasDuplicateErrors)$('xlsx-preview').append(el('p',`같은 학년의 중복 ${duplicateState.errorCount}건이 남아 있습니다. 자동으로 책을 삭제하지 않습니다. 이 파일은 중복을 추가 검토해야 하는 '_검토중.xlsx'로 저장합니다.`,'issue'));
-   if(unparsedCount)$('xlsx-preview').append(el('p',`분리 확인이 필요한 ${unparsedCount}줄이 남아 있어 일부 기재는 검사하지 못했습니다. '_검토중.xlsx'로 저장합니다.`,'issue'));
-   if(plan.blocked.length)for(const message of plan.blocked)$('xlsx-preview').append(el('p',message,'issue'));
-   if(!pendingChanges.length)$('xlsx-preview').append(el('p','원본과 다른 수정 항목이 없습니다. 선택한 후보가 원문과 같거나 원본 셀 연결이 필요합니다.','hint'));
-   for(const change of pendingChanges){const row=el('div',undefined,'xlsx-change');row.append(el('strong',`${sourceSelection.sheet.sheet} · ${change.address}`),el('p','수정 전','hint'),el('pre',change.before),el('p','수정 후','hint'),el('pre',change.after));$('xlsx-preview').append(row);}
-   $('xlsx-confirm').disabled=!pendingChanges.length;$('xlsx-dialog').showModal();
- }catch(error){status('decision-status',error.message);}
-};
-$('xlsx-cancel').onclick=()=>$('xlsx-dialog').close();
-$('reset').addEventListener('click',()=>{modeTouched=false;$('mode').value=apiOption.disabled?'demo':'api';});
-$('xlsx-confirm').onclick=async()=>{const token=revision;$('xlsx-confirm').disabled=true;try{
- const blob=await correctedWorkbook(workbook,sourceSelection.sheet,pendingChanges);if(token!==revision)return;const needsReview=pendingHasDuplicateErrors||unparsedCount>0,url=URL.createObjectURL(blob),link=el('a');link.href=url;link.download=workbook.name.replace(/\.xlsx$/i,'')+(needsReview?'_검토중.xlsx':'_수정본.xlsx');link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);$('xlsx-dialog').close();status('decision-status',`${pendingChanges.length}개 셀을 반영한 ${needsReview?'검토용 파일':'수정본'}을 다운로드했습니다. 원본과 대조해 주세요.`);
- }catch(error){status('decision-status',`수정본 생성 실패: ${error.message}`);$('xlsx-dialog').close();}finally{$('xlsx-confirm').disabled=false;}};
