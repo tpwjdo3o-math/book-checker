@@ -6,7 +6,7 @@ test('ISBN 검증과 제목·저자 동시 오타 추천, 미제공은 확인 �
  assert.ok(hasISBN(isbn));assert.ok(!hasISBN('9788936434260'));assert.ok(!hasISBN(''));
  const original={title:'아몬트',author:'손원펑'},book={title:'아몬드',author:'손원평',isbn};
  assert.equal(assess(original,[book]).state,'typo');assert.equal(assess(book,[book]).state,'ok');assert.equal(assess(book,[{...book,isbn:''}]).state,'review');
- assert.equal(assess(original,[{...book,author:'Hesse / 손원평'}]).state,'unknown');
+ assert.equal(assess(original,[{...book,author:'Hesse / 손원평'}]).state,'typo');
 });
 test('학생별 자동 연결, 괄호 오류 보존, 한 셀 중 해당 책만 수정',()=>{
  const rows=[['번호','과목 또는 영역','학년','독서활동 상황'],['1','국어','1','다른책(저자), 아몬트(손원펑), 미완성(저자'],['1','공통','2','다른책(저자)'],['2','국어','1','다른책(저자)']];

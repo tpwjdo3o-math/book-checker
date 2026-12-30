@@ -15,7 +15,7 @@ function jsonp(url,params){
  });
 }
 export async function getBackendStatus(){const url=configuredUrl();if(url)return jsonp(url,{action:'status'});const r=await fetch('./api/status');return r.ok?r.json():{configured:false};}
-export async function searchLibrary(title){
- const url=configuredUrl();if(url)return jsonp(url,{action:'search',title});
- const response=await fetch('./api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})});const data=await response.json();if(!response.ok)throw Error(data.error||'검색 실패');return data;
+export async function searchLibrary(title,provider='nl'){
+ const url=configuredUrl();if(url)return jsonp(url,{action:'search',title,...(provider!=='nl'?{provider}: {})});
+ const response=await fetch('./api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,provider})});const data=await response.json();if(!response.ok)throw Error(data.error||'검색 실패');return data;
 }

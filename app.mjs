@@ -4,10 +4,12 @@ import {getBackendStatus,searchLibrary} from './backend.mjs';
 import {findDuplicates} from './duplicates.mjs';
 import {prepareSheet,hasISBN,recordText,studentGroups,reasonText} from './batch.mjs';
 import {runSearch} from './search-engine.mjs';
+import {naverSearchUrl,yes24SearchUrl} from './naver-api.mjs';
 const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 let records=[],entries=[],decisions=new Map(),checks=new Map(),workbook=null,run=0,busy=false,tab='errors';
 const catalogCache=new Map();
-const ready=getBackendStatus().then(s=>{if(!s?.configured)throw Error('검색 서버의 인증키 설정을 확인해 주세요.');$('connection').textContent='국립중앙도서관 검색 연결됨';return true;}).catch(e=>{$('connection').textContent=e.message;return false;});
+let fallbackProvider='';
+const ready=getBackendStatus().then(s=>{if(!s?.configured)throw Error('검색 서버의 인증키 설정을 확인해 주세요.');fallbackProvider=s.providers?.yes24?'yes24':s.providers?.naver?'naver':'';$('connection').textContent=fallbackProvider?'국립중앙도서관 → '+(fallbackProvider==='yes24'?'예스24':'네이버 도서')+' 보완 검색 연결됨':'국립중앙도서관 연결됨 · 외부 서점 자동 검색은 관리자 설정 전입니다. 못 찾은 책은 직접 검색 버튼을 이용할 수 있습니다.';return true;}).catch(e=>{$('connection').textContent=e.message;return false;});
 function message(text){$('file-status').textContent=text;}
 function issue(text){$('import-issues').append(el('p',text,'issue'));}
 function markBusy(value){busy=value;$('stop').hidden=!value;$('retry').hidden=value||!entries.length;$('file').disabled=value;$('export-xlsx').disabled=value||!workbook||!decisions.size;}
@@ -55,13 +57,17 @@ function render(){
      const check=recommendation(entry);if(check.state==='ok'||check.state==='pending')continue;
      const note=el('div',undefined,'recommendation');note.append(el('p',entry.original,'before'));
      if(check.candidate){
-      const b=check.candidate,d=decisions.get(entry.index);note.append(el('p',`→ 아마 ${b.title}(${b.author}) 아닐까요?`,'after'),el('small',`ISBN ${b.isbn} · ${b.publisher||'출판사 미제공'}`));
+      const b=check.candidate,d=decisions.get(entry.index);note.append(el('p',`→ 아마 ${b.title}(${b.author}) 아닐까요?`,'after'),el('small',`ISBN ${b.isbn} · ${b.publisher||'출판사 미제공'} · ${b.source||'도서정보'}`));
+      if(b.sourceUrl?.startsWith('https://')){const source=el('a',b.provider==='yes24'?'예스24 도서 정보 ↗':'제공처 정보 ↗');source.href=b.sourceUrl;source.target='_blank';source.rel='noopener noreferrer';note.append(el('p'),source);}
       const toggle=el('button',d?'추천 대신 원문 유지':'추천 수정안 되살리기','quiet');toggle.disabled=busy;toggle.onclick=()=>{if(decisions.has(entry.index))decisions.delete(entry.index);else decisions.set(entry.index,{...b,state:'후보 선택'});render();};note.append(el('p',d?'아래 복사할 목록에 이 추천을 반영했어요.':'원문을 유지하고 있어요.','hint'),toggle);
      }else{
       note.append(el('p',check.state==='review'?'책 제목은 찾았어요 · 추가 확인':check.error?'검색하지 못했어요 · 원문 유지':'비슷한 제목을 찾지 못했어요 · 원문 유지','after'));
       note.append(el('p',check.error||reasonText[check.reason]||'입력 오류로 확정하지 않습니다.','hint'));
       if(check.candidates?.length){const detail=el('details'),summary=el('summary','비슷한 검색 결과 참고');detail.append(summary);for(const b of check.candidates)detail.append(el('p',`${b.title}(${b.author||'저자 미제공'}) · ISBN ${b.isbn||'미제공'}${hasISBN(b.isbn)?'':' · ISBN 확인 안 됨'}`));note.append(detail);}
-     }row.append(note);
+     }
+     if(check.secondaryError)note.append(el('p',(check.secondaryError.provider==='yes24'?'예스24':'네이버')+' 보완 검색 실패: '+check.secondaryError.message,'hint'));
+     if(!check.candidate){const links=el('div',undefined,'external-search');for(const [label,url] of [['네이버 도서에서 검색 ↗',naverSearchUrl(entry.title)],['예스24에서 검색 ↗',yes24SearchUrl(entry.title)]]){const link=el('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';links.append(link);}note.append(links);}
+     row.append(note);
     }
    }
    for(const reason of new Set(record.issues))row.append(el('p',`일부 항목을 읽지 못했어요: ${reason} 해당 부분은 원문 그대로 남겼습니다.`,'issue'));
@@ -84,16 +90,16 @@ function activate(data){
  if(!records.length)throw Error('독서목록을 찾지 못했습니다. 번호·학년·과목·독서활동 상황이 있는 엑셀 양식을 사용해 주세요.');
  render();
 }
-async function lookup(title,token){
- for(let attempt=0;attempt<3;attempt++)try{return await searchLibrary(title);}catch(e){if(token!==run)throw Error('중단');if(attempt===2||!/1분 후|검색 요청이 많/.test(e.message))throw e;for(let n=65;n>0;n--){if(token!==run)throw Error('중단');message(`공유 검색이 많아 ${n}초 후 자동으로 이어갑니다.`);await new Promise(r=>setTimeout(r,1000));}}
+async function lookup(title,token,provider='nl'){
+ for(let attempt=0;attempt<3;attempt++)try{return await searchLibrary(title,provider);}catch(e){if(token!==run)throw Error('중단');if(attempt===2||!/1분 후|검색 요청이 많/.test(e.message))throw e;for(let n=65;n>0;n--){if(token!==run)throw Error('중단');message(`공유 검색이 많아 ${n}초 후 자동으로 이어갑니다.`);await new Promise(r=>setTimeout(r,1000));}}
 }
 async function search(token){
  markBusy(true);render();if(!await ready){if(token===run){markBusy(false);message('검색 서버에 연결하지 못했습니다. 새로고침 후 다시 시도해 주세요.');render();}return;}
  let lastRender=0;
  try{
-  const report=await runSearch({entries,cache:catalogCache,isCurrent:()=>token===run,lookup:title=>lookup(title,token),
+  const report=await runSearch({entries,cache:catalogCache,isCurrent:()=>token===run,lookup:title=>lookup(title,token),fallbackLookup:fallbackProvider?title=>lookup(title,token,fallbackProvider):null,fallbackProvider,
    onResult:(entry,result)=>{checks.set(entry.index,result);if(result.state==='typo')decisions.set(entry.index,{...result.candidate,state:'후보 선택'});},
-   onProgress:progress=>{if(token!==run)return;message(`${progress.completed}/${progress.total}권 1차 대조 · 실제 요청 ${progress.requests}회${progress.phase==='fallback'?' · 제목을 못 찾은 책만 추가 검색':''}`);if(Date.now()-lastRender>1000){lastRender=Date.now();render();}}
+   onProgress:progress=>{if(token!==run)return;message(`${progress.completed}/${progress.total}권 1차 대조 · 실제 요청 ${progress.requests}회${['naver','yes24'].includes(progress.phase)?' · '+(progress.phase==='yes24'?'예스24':'네이버 도서')+' 보완 검색':progress.phase==='fallback'?' · 제목을 못 찾은 책만 부분 제목으로 추가 검색':''}`);if(Date.now()-lastRender>1000){lastRender=Date.now();render();}}
   });
   if(token===run)message(report.fatal?`검색 한도로 일부를 조회하지 못했습니다. ${report.fatal} 조회 실패는 오타가 아닙니다.`:`검색을 마쳤습니다. ${entries.length}권을 서로 다른 제목 ${report.uniqueTitles}개로 묶어 ${report.requests}회 조회했습니다. 오타 의심·중복 학생만 표시합니다.`);
  }finally{if(token===run){markBusy(false);render();}}

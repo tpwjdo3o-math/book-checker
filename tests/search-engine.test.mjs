@@ -16,12 +16,12 @@ test('다른 응답에 이미 있는 오타 후보를 재사용해 부분 제목
 test('찾은 도서의 공저·역자 정보 문제로는 재검색하지 않음',async()=>{
  let calls=0;const entry={title:'12월 31일의 기억',author:'이토미쿠',index:0};
  const report=await runSearch({entries:[entry],lookup:async()=>{calls++;return {books:[{title:entry.title,author:'고향옥 / 이토 미쿠',isbn:'9788971844199 (세트) / 9791156753339'}]};}});
- assert.equal(calls,1);assert.equal(report.results.get(0).state,'review');assert.equal(report.results.get(0).reason,'coauthors');
+ assert.equal(calls,1);assert.equal(report.results.get(0).state,'ok');assert.equal(report.results.get(0).reason,'exact');
  assert.ok(hasISBN('9788971844199 (세트) / 9791156753339'));assert.ok(hasISBN('8970571590 (2)'));
 });
 test('사용자 예시: 저자·역자와 공저자를 찾지 못한 책으로 분류하지 않음',()=>{
  const examples=[['어느 날, 내 죽음에 네가 들어왔다','세이카 료겐','김윤경 / 세이카 료겐','9791191043723'],['짱뚱이의 우리는 이렇게 놀았어요','오진희','오진희 / 신영식','9788961551038(세트) / 9788961550987'],['땀 흘리는 소설','김혜진 외','김세희 / 김애란 / 김혜진','9791189228361']];
- for(const [title,author,related,isbn] of examples){const result=assess({title,author},[{title,author:related,isbn}]);assert.equal(result.state,'review');assert.equal(result.titleFound,true);}
+ for(const [title,author,related,isbn] of examples){const result=assess({title,author},[{title,author:related,isbn}]);assert.equal(result.state,'ok');assert.equal(result.titleFound,true);}
 });
 test('연결 실패는 오류로 구분하고 일일 한도에서는 후속 요청 중단',async()=>{
  const entries=Array.from({length:10},(_,index)=>({title:'서로 다른 책 '+index,author:'저자',index}));let calls=0;

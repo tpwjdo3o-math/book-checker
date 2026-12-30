@@ -1,4 +1,4 @@
-import {parseEntries,rankCandidates,normalize} from './core.mjs';
+import {parseEntries,similarity,normalize} from './core.mjs';
 import {attachOrigins,columnText,detectColumns} from './workbook.mjs';
 export function hasISBN(value){
  const parts=String(value||'').match(/(?<!\d)(?:97[89](?:[- ]?\d){10}|\d(?:[- ]?\d){8}[- ]?[\dXx])(?!\d)/g)||[];
@@ -17,17 +17,27 @@ export function prepareSheet(sheet){
  for(const issue of parsed.issues){const record=records.get(selection.origins.get(issue.line)?.address);if(record)record.issues.push(issue.reason);}
  return {records:[...records.values()],mapping};
 }
+function personNames(value){
+ return String(value||'').split(/\s*[/;；|,，·]\s*/).map(s=>s.replace(/^\s*(?:지은이|저자|글|그림|옮긴이|역자)\s*[:：]\s*/,'').replace(/\s+(?:지음|글|그림|옮김|저|역)\s*$/,'').replace(/\s*(?:외\s*\d*\s*(?:명|인)?|등)\s*$/,'').trim()).filter(Boolean);
+}
+export function compareAuthors(input,provided){
+ const wanted=personNames(input),available=personNames(provided).filter(n=>/[가-힣]/.test(n));
+ if(!wanted.length||!available.length)return {exact:false,score:0,author:'',unambiguous:false};
+ const matches=wanted.map(name=>{const ranked=available.map(author=>({author,score:similarity(name,author)})).sort((a,b)=>b.score-a.score);return {...ranked[0],exact:normalize(name)===normalize(ranked[0].author),unambiguous:!ranked[1]||ranked[0].score-ranked[1].score>=.06||normalize(ranked[0].author)===normalize(ranked[1].author)};});
+ const exact=matches.every(m=>m.exact),suffix=/\s*(외\s*\d*\s*(?:명|인)?|등)\s*$/.exec(input)?.[1];
+ return {exact,score:matches.reduce((n,m)=>n+m.score,0)/matches.length,author:exact?input:matches.map(m=>m.author).join(', ')+(suffix?' '+suffix:''),unambiguous:matches.every(m=>m.unambiguous),singleAvailable:new Set(available.map(normalize)).size===1};
+}
 export function assess(entry,books){
- const all=rankCandidates(entry,books,100).filter(b=>/[가-힣]/.test(b.title)),candidates=all.slice(0,5);
- const usable=b=>hasISBN(b.isbn)&&/[가-힣]/.test(b.author||'')&&!/[A-Za-z]/.test(b.author)&&!b.author.includes(' / ');
- const exact=all.find(b=>b.exact&&usable(b));if(exact)return {state:'ok',candidate:exact,candidates,reason:'exact',titleFound:true};
+ const all=books.filter(b=>/[가-힣]/.test(b.title)).map(book=>{const names=compareAuthors(entry.author,book.author),titleScore=similarity(entry.title,book.title);return {...book,relatedPeople:book.author,author:names.author,titleScore,authorScore:names.score,score:.75*titleScore+.25*names.score,exact:titleScore===1&&names.exact,names};}).filter(b=>b.titleScore>=.42&&(b.score>=.5||b.authorScore===1)).sort((a,b)=>b.score-a.score).slice(0,100),candidates=all.slice(0,5);
+ const usable=b=>hasISBN(b.isbn)&&!!b.author&&b.names.unambiguous;
+ const exact=all.find(b=>b.exact&&hasISBN(b.isbn));if(exact)return {state:'ok',candidate:exact,candidates,reason:'exact',titleFound:true};
  const exactTitles=all.filter(b=>usable(b)&&b.titleScore===1),uniqueAuthor=new Set(exactTitles.map(b=>normalize(b.author))).size===1;
- const choices=all.filter(b=>usable(b)&&b.titleScore>=.65&&b.score>=.72&&(b.authorScore>=.6||b.titleScore===1&&uniqueAuthor));
+ const choices=all.filter(b=>usable(b)&&b.titleScore>=.65&&b.score>=.72&&(b.authorScore>=.6||b.titleScore===1&&uniqueAuthor&&b.names.singleAvailable));
  const best=choices[0],different=best&&choices.find(b=>normalize(b.title)!==normalize(best.title)||normalize(b.author)!==normalize(best.author));
  if(best&&(!different||best.score-different.score>=.06))return {state:'typo',candidate:best,candidates,reason:'suggestion',titleFound:best.titleScore>=.9};
  const found=all.find(b=>b.titleScore>=.9);
  if(found){
-  const reason=!hasISBN(found.isbn)?'isbn_missing':!found.author?'author_missing':/[A-Za-z]/.test(found.author)?'author_language':found.author.includes(' / ')||/\s외\s*\d*\s*(?:명|인)?$/.test(entry.author)?'coauthors':'author_review';
+  const reason=!hasISBN(found.isbn)?'isbn_missing':!found.relatedPeople?'author_missing':!found.author?'author_language':'author_review';
   return {state:'review',candidate:null,candidates,evidence:found,reason,titleFound:true};
  }
  return {state:'unknown',candidate:null,candidates,reason:books.length?'no_close_title':'no_results',titleFound:false};
