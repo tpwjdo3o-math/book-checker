@@ -42,7 +42,11 @@ export async function readWorkbook(file){
 export function columnText(sheet,col,mapping={}){
  const origins=new Map();let text='',line=1;
  const byAddress=new Map(sheet.cells.map(c=>[c.address,c]));
- const readContext=(row,col)=>{if(col===null||col===undefined||col==='')return '';const ref=columnName(Number(col))+row;let value=byAddress.get(ref)?.value;if(value!==undefined)return String(value).trim();for(const range of sheet.merges||[]){const [start,end=start]=range.split(':'),r1=Number(start.match(/\d+/)[0]),r2=Number(end.match(/\d+/)[0]),c1=columnIndex(start),c2=columnIndex(end);if(row>=r1&&row<=r2&&Number(col)>=c1&&Number(col)<=c2)return String(byAddress.get(start)?.value||'').trim();}return '';};
+ // Excel often serializes styled, empty <c> elements inside a merged range.
+ // Resolve the merge anchor before inspecting the individual cell: an empty
+ // B16 inside B14:B18 is still student B14, not an unknown student.
+ const mergedRanges=(sheet.merges||[]).map(range=>{const [start,end=start]=range.split(':');return {start,r1:Number(start.match(/\d+/)[0]),r2:Number(end.match(/\d+/)[0]),c1:columnIndex(start),c2:columnIndex(end)};});
+ const readContext=(row,col)=>{if(col===null||col===undefined||col==='')return '';col=Number(col);const merged=mergedRanges.find(m=>row>=m.r1&&row<=m.r2&&col>=m.c1&&col<=m.c2);const ref=merged?merged.start:columnName(col)+row;return String(byAddress.get(ref)?.value??'').trim();};
  for(const cell of sheet.cells.filter(c=>c.col===col&&c.value.trim()&&!headers.has(compact(c.value))).sort((a,b)=>a.row-b.row)){
    const value=cell.value.replace(/\r\n?/g,'\n');const origin={...cell};
    const studentKey=readContext(cell.row,mapping.student),gradeRaw=readContext(cell.row,mapping.grade),subject=readContext(cell.row,mapping.subject);
