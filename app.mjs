@@ -12,7 +12,7 @@ let fallbackProvider='';
 const ready=getBackendStatus().then(s=>{if(!s?.configured)throw Error('검색 서버의 인증키 설정을 확인해 주세요.');fallbackProvider=s.providers?.yes24?'yes24':s.providers?.naver?'naver':'';$('connection').textContent=fallbackProvider?'국립중앙도서관 → '+(fallbackProvider==='yes24'?'예스24':'네이버 도서')+' 보완 검색 연결됨':'국립중앙도서관 연결됨 · 외부 서점 자동 검색은 관리자 설정 전입니다. 못 찾은 책은 직접 검색 버튼을 이용할 수 있습니다.';return true;}).catch(e=>{$('connection').textContent=e.message;return false;});
 function message(text){$('file-status').textContent=text;}
 function issue(text){$('import-issues').append(el('p',text,'issue'));}
-function markBusy(value){busy=value;$('stop').hidden=!value;$('retry').hidden=value||!entries.length;$('file').disabled=value;$('export-xlsx').disabled=value||!workbook||!decisions.size;}
+function markBusy(value){busy=value;$('stop').hidden=!value;$('retry').hidden=value||!entries.length;$('file').disabled=value;document.querySelector('.upload').setAttribute('aria-disabled',String(value));$('export-xlsx').disabled=value||!workbook||!decisions.size;}
 function contextLabel(record){const c=record.context||{};return [c.grade?c.grade+'학년':'학년 미확인',c.subject||'과목 미확인'].join(' · ');}
 function recommendation(entry){return checks.get(entry.index)||{state:'pending',candidates:[]};}
 function changed(entry){const d=decisions.get(entry.index);return !!d&&(d.title!==entry.title||d.author!==entry.author);}
@@ -132,8 +132,11 @@ async function pdfRecords(file,token){
   }return output;
  }finally{await task.destroy();}
 }
-$('file').onchange=async()=>{
- const file=$('file').files[0];if(!file)return;const token=++run;records=[];entries=[];checks.clear();decisions.clear();workbook=null;$('import-issues').replaceChildren();$('workspace').hidden=true;markBusy(true);message('파일과 학생 번호를 자동으로 읽는 중…');
+async function importFile(file){
+ if(!file)return;if(busy){message('현재 파일을 검사 중입니다. 새 파일은 검색을 중단한 뒤 올려 주세요.');return;}
+ if(!/\.(xlsx|csv|pdf)$/i.test(file.name)){message('XLSX, CSV 또는 텍스트 PDF 파일을 올려 주세요.');return;}
+ if(file.size>20*1024*1024){message('20 MB 이하 파일을 사용해 주세요.');return;}
+ const token=++run;records=[];entries=[];checks.clear();decisions.clear();workbook=null;$('import-issues').replaceChildren();$('workspace').hidden=true;markBusy(true);message('파일과 학생 번호를 자동으로 읽는 중…');
  try{
   if(file.size>20*1024*1024)throw Error('20 MB 이하 파일을 사용해 주세요.');let data=[];
   if(/\.xlsx$/i.test(file.name)){workbook=await readWorkbook(file);if(token!==run)return;for(const sheet of workbook.sheets){const found=prepareSheet(sheet);if(found)data.push(...found.records);}}
@@ -144,7 +147,28 @@ $('file').onchange=async()=>{
   if(studentGroups(records).some(g=>g.number)&&new Set(records.map(r=>r.sheet.sheet)).size>1)issue('다른 시트의 같은 번호는 다른 학생으로 구분합니다. 학년 간 중복을 보려면 같은 학생의 여러 학년 기록을 같은 시트에 넣어 주세요.');
   await search(token);
  }catch(e){if(token===run){records=[];entries=[];checks.clear();decisions.clear();workbook=null;message(e.message);markBusy(false);render();}}
-};
+}
+$('file').onchange=()=>importFile($('file').files[0]);
+const dropZone=document.querySelector('.upload');let dragDepth=0;
+const hasFiles=event=>Array.from(event.dataTransfer?.types||[]).includes('Files');
+const clearDrag=()=>{dragDepth=0;dropZone.classList.remove('drag-over');};
+dropZone.addEventListener('dragenter',event=>{if(!hasFiles(event))return;event.preventDefault();dragDepth++;if(!busy)dropZone.classList.add('drag-over');});
+dropZone.addEventListener('dragover',event=>{if(!hasFiles(event))return;event.preventDefault();event.dataTransfer.dropEffect=busy?'none':'copy';});
+dropZone.addEventListener('dragleave',()=>{dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)dropZone.classList.remove('drag-over');});
+dropZone.addEventListener('drop',event=>{
+ if(!hasFiles(event))return;event.preventDefault();clearDrag();
+ if(busy){message('현재 파일을 검사 중입니다. 새 파일은 검색을 중단한 뒤 올려 주세요.');return;}
+ const files=Array.from(event.dataTransfer.files||[]);
+ if(files.length!==1){message(files.length?'파일은 한 번에 하나씩 올려 주세요.':'폴더 대신 XLSX, CSV 또는 PDF 파일 하나를 놓아 주세요.');return;}
+ const file=files[0];if(!/\.(xlsx|csv|pdf)$/i.test(file.name)){message('XLSX, CSV 또는 텍스트 PDF 파일을 올려 주세요.');return;}
+ if(file.size>20*1024*1024){message('20 MB 이하 파일을 사용해 주세요.');return;}
+ try{$('file').files=event.dataTransfer.files;}catch{/* File assignment is optional; importing the File works without it. */}
+ importFile(file);
+});
+// Keep the browser from navigating away when a file misses the drop zone.
+window.addEventListener('dragover',event=>{if(hasFiles(event))event.preventDefault();});
+window.addEventListener('drop',event=>{if(!hasFiles(event))return;event.preventDefault();clearDrag();if(!dropZone.contains(event.target))message('파일을 점선으로 표시된 업로드 영역에 놓아 주세요.');});
+window.addEventListener('dragend',clearDrag);
 $('stop').onclick=()=>{run++;markBusy(false);message('검색을 중단했습니다. 검색하지 못한 기록은 원문으로 남아 있습니다.');render();};
 $('retry').onclick=()=>{checks.clear();decisions.clear();search(++run);};
 $('reset').onclick=()=>{run++;records=[];entries=[];decisions.clear();checks.clear();workbook=null;$('file').value='';$('import-issues').replaceChildren();markBusy(false);$('workspace').hidden=true;message('파일을 선택해 주세요.');};
