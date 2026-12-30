@@ -9,7 +9,7 @@ const key=process.env.NL_SERVICE_KEY||'';
 const minute=new Map();let day='',calls=0,active=0;
 const dailyLimit=Math.max(1,Number(process.env.API_DAILY_LIMIT)||1000);
 const search=createLibrarySearch({key,beforeFetch:()=>{const today=new Date().toISOString().slice(0,10);if(today!==day){day=today;calls=0;}if(calls>=dailyLimit)throw Error('오늘의 공유 검색 한도 초과');calls++;}});
-const allowed=new Set(['index.html','app.mjs','core.mjs','workbook.mjs','batch.mjs','backend.mjs','duplicates.mjs','config.js','style.css']);
+const allowed=new Set(['index.html','app.mjs','core.mjs','workbook.mjs','batch.mjs','search-engine.mjs','backend.mjs','duplicates.mjs','config.js','style.css']);
 const send=(res,code,data)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));};
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.bcmap':'application/octet-stream','.ttf':'font/ttf','.pfb':'application/octet-stream'};
 http.createServer(async(req,res)=>{

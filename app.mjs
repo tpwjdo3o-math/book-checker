@@ -2,9 +2,10 @@ import {parseCSV,parseEntries,normalize} from './core.mjs';
 import {readWorkbook,planChanges,correctedWorkbook,columnName} from './workbook.mjs';
 import {getBackendStatus,searchLibrary} from './backend.mjs';
 import {findDuplicates} from './duplicates.mjs';
-import {prepareSheet,assess,hasISBN,recordText,studentGroups} from './batch.mjs';
+import {prepareSheet,hasISBN,recordText,studentGroups,reasonText} from './batch.mjs';
+import {runSearch} from './search-engine.mjs';
 const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
-let records=[],entries=[],decisions=new Map(),checks=new Map(),workbook=null,run=0,busy=false,tab='all';
+let records=[],entries=[],decisions=new Map(),checks=new Map(),workbook=null,run=0,busy=false,tab='errors';
 const catalogCache=new Map();
 const ready=getBackendStatus().then(s=>{if(!s?.configured)throw Error('검색 서버의 인증키 설정을 확인해 주세요.');$('connection').textContent='국립중앙도서관 검색 연결됨';return true;}).catch(e=>{$('connection').textContent=e.message;return false;});
 function message(text){$('file-status').textContent=text;}
@@ -33,14 +34,15 @@ function markedOriginal(record,problemIndices){
 function render(){
  const root=$('student-results');root.replaceChildren();$('workspace').hidden=!records.length;if(!records.length)return;
  const dup=duplicates(),problemIndices=new Set(dup.groups.filter(g=>g.level==='error').flatMap(g=>g.occurrences.map(e=>e.index)));
- const groups=studentGroups(records),counts={ok:0,typo:0,unknown:0,pending:0};for(const e of entries)counts[recommendation(e).state]++;
+ const groups=studentGroups(records),counts={ok:0,typo:0,review:0,unknown:0,error:0,pending:0};for(const e of entries)counts[recommendation(e).state]++;
  const unidentified=groups.filter(g=>!g.number).length;
- $('summary').className='summary';$('summary').textContent=`학생 ${groups.length-unidentified}명${unidentified?' · 번호 미확인 '+unidentified+'개 기록':''} · ${entries.length}권 | 일치 ${counts.ok} · 오타 의심 ${counts.typo} · 확인 못함 ${counts.unknown} · 대기 ${counts.pending} | 같은 학년 중복 ${dup.errorCount} · 다른 학년 참고 ${dup.infoCount}`;
+ $('summary').className='summary';$('summary').textContent=`학생 ${groups.length-unidentified}명${unidentified?' · 번호 미확인 '+unidentified+'개 기록':''} · ${entries.length}권 | 일치 ${counts.ok} · 오타 의심 ${counts.typo} · 책 찾음/추가 확인 ${counts.review} · 후보 없음 ${counts.unknown} · 검색 실패 ${counts.error} · 대기 ${counts.pending} | 같은 학년 중복 ${dup.errorCount} · 다른 학년 참고 ${dup.infoCount}`;
  let shown=0;
  for(const group of groups){
   const indices=new Set(group.records.flatMap(r=>r.entries.map(e=>e.index))),groupDup=dup.groups.filter(g=>g.occurrences.some(e=>indices.has(e.index)));
   const needs=group.records.some(r=>r.issues.length||!r.context.studentKey||!r.context.grade||!r.context.subject||r.entries.some(e=>recommendation(e).state!=='ok'))||groupDup.length;
-  if(tab==='errors'&&!needs)continue;shown++;
+  const actionable=group.records.some(r=>r.entries.some(e=>recommendation(e).state==='typo'))||groupDup.length>0;
+  if(tab==='review'?!needs||actionable:!actionable)continue;shown++;
   const card=el('article',undefined,'student');card.dataset.student=group.number;
   const head=el('div',undefined,'student-head'),title=el('div');title.append(el('h3',group.number?`${group.number}번`:'번호를 확인하지 못한 기록'),el('p',`${group.sheet} · ${group.records.length}개 독서기록`));head.append(title);card.append(head);
   if(!group.number)card.append(el('p','학생 번호를 읽지 못해 다른 기록과 합치지 않았습니다. 원본 위치로 확인해 주세요.','issue'));
@@ -56,8 +58,8 @@ function render(){
       const b=check.candidate,d=decisions.get(entry.index);note.append(el('p',`→ 아마 ${b.title}(${b.author}) 아닐까요?`,'after'),el('small',`ISBN ${b.isbn} · ${b.publisher||'출판사 미제공'}`));
       const toggle=el('button',d?'추천 대신 원문 유지':'추천 수정안 되살리기','quiet');toggle.disabled=busy;toggle.onclick=()=>{if(decisions.has(entry.index))decisions.delete(entry.index);else decisions.set(entry.index,{...b,state:'후보 선택'});render();};note.append(el('p',d?'아래 복사할 목록에 이 추천을 반영했어요.':'원문을 유지하고 있어요.','hint'),toggle);
      }else{
-      note.append(el('p',check.error?'검색하지 못했어요. 원문을 유지합니다.':'확실한 추천을 찾지 못했어요. 원문을 유지합니다.','after'));
-      note.append(el('p',check.error||'ISBN 또는 한글 저자 정보가 부족하거나 여러 책이 비슷합니다. 오류로 확정하지 않습니다.','hint'));
+      note.append(el('p',check.state==='review'?'책 제목은 찾았어요 · 추가 확인':check.error?'검색하지 못했어요 · 원문 유지':'비슷한 제목을 찾지 못했어요 · 원문 유지','after'));
+      note.append(el('p',check.error||reasonText[check.reason]||'입력 오류로 확정하지 않습니다.','hint'));
       if(check.candidates?.length){const detail=el('details'),summary=el('summary','비슷한 검색 결과 참고');detail.append(summary);for(const b of check.candidates)detail.append(el('p',`${b.title}(${b.author||'저자 미제공'}) · ISBN ${b.isbn||'미제공'}${hasISBN(b.isbn)?'':' · ISBN 확인 안 됨'}`));note.append(detail);}
      }row.append(note);
     }
@@ -70,7 +72,7 @@ function render(){
   if(tab==='copy'&&group.records.length>1){const combined=group.records.map(r=>`${contextLabel(r)}\n${recordText(r,decisions)}`).join('\n\n');card.append(copyBox(combined,'이 학생의 모든 기록 · 학년/과목 표시 포함'));}
   root.append(card);
  }
- if(!shown)root.append(el('p','확인이 필요한 학생이 없습니다.','empty'));
+ if(!shown)root.append(el('p',busy?'검색 중입니다. 오타 의심이나 중복이 발견된 학생부터 표시합니다.':tab==='review'?'추가 확인할 기록이 없습니다.':'발견된 오타 의심·중복 학생이 없습니다. 검색 실패와 저자 정보 부족은 ‘검색·저자 확인’ 탭에서 따로 볼 수 있습니다.','empty'));
  $('export-xlsx').disabled=busy||!workbook||!decisions.size;
 }
 for(const button of document.querySelectorAll('[data-tab]'))button.onclick=()=>{tab=button.dataset.tab;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',String(b===button));$('student-results').setAttribute('aria-labelledby',button.id);render();};
@@ -86,27 +88,14 @@ async function lookup(title,token){
  for(let attempt=0;attempt<3;attempt++)try{return await searchLibrary(title);}catch(e){if(token!==run)throw Error('중단');if(attempt===2||!/1분 후|검색 요청이 많/.test(e.message))throw e;for(let n=65;n>0;n--){if(token!==run)throw Error('중단');message(`공유 검색이 많아 ${n}초 후 자동으로 이어갑니다.`);await new Promise(r=>setTimeout(r,1000));}}
 }
 async function search(token){
- markBusy(true);render();if(!await ready){markBusy(false);message('검색 서버에 연결하지 못했습니다. 새로고침 후 다시 시도해 주세요.');render();return;}
+ markBusy(true);render();if(!await ready){if(token===run){markBusy(false);message('검색 서버에 연결하지 못했습니다. 새로고침 후 다시 시도해 주세요.');render();}return;}
+ let lastRender=0;
  try{
-  for(let i=0;i<entries.length;i++){
-   if(token!==run)return;const e=entries[i];message(`${i+1}/${entries.length}권 검색 중 · ${e.context?.studentKey||'번호 미확인'}번 · ${e.title}`);
-   try{
-    let result=catalogCache.get(e.title);
-    if(!result){result=(await lookup(e.title,token)).books||[];if(token!==run)return;catalogCache.set(e.title,result);}
-    let assessment=assess(e,result);
-    // Full-title searches cannot find many typos. Try an overlapping title fragment.
-    if(assessment.state==='unknown'&&normalize(e.title).length>=3&&/[가-힣]/.test(e.title)){
-     const compact=e.title.replace(/\s+/g,''),variants=[compact.slice(0,-1),compact.slice(1)].filter(v=>v.length>=2);
-     for(const variant of [...new Set(variants)]){
-      if(token!==run)return;let extra=catalogCache.get(variant);if(!extra){extra=(await lookup(variant,token)).books||[];if(token!==run)return;catalogCache.set(variant,extra);}
-      const seen=new Set();result=[...result,...extra].filter(b=>{const key=JSON.stringify([b.title,b.author,b.isbn]);if(seen.has(key))return false;seen.add(key);return true;});assessment=assess(e,result);if(assessment.state!=='unknown')break;
-     }
-    }
-    if(token!==run)return;checks.set(e.index,assessment);if(assessment.state==='typo')decisions.set(e.index,{...assessment.candidate,state:'후보 선택'});
-   }catch(error){if(token!==run)return;checks.set(e.index,{state:'unknown',candidates:[],error:error.message});}
-   render();
-  }
-  if(token===run)message('일괄 검색을 마쳤습니다. 학생별 수정안을 확인하고 복사하세요. 확인 못한 항목은 원문을 유지했습니다.');
+  const report=await runSearch({entries,cache:catalogCache,isCurrent:()=>token===run,lookup:title=>lookup(title,token),
+   onResult:(entry,result)=>{checks.set(entry.index,result);if(result.state==='typo')decisions.set(entry.index,{...result.candidate,state:'후보 선택'});},
+   onProgress:progress=>{if(token!==run)return;message(`${progress.completed}/${progress.total}권 1차 대조 · 실제 요청 ${progress.requests}회${progress.phase==='fallback'?' · 제목을 못 찾은 책만 추가 검색':''}`);if(Date.now()-lastRender>1000){lastRender=Date.now();render();}}
+  });
+  if(token===run)message(report.fatal?`검색 한도로 일부를 조회하지 못했습니다. ${report.fatal} 조회 실패는 오타가 아닙니다.`:`검색을 마쳤습니다. ${entries.length}권을 서로 다른 제목 ${report.uniqueTitles}개로 묶어 ${report.requests}회 조회했습니다. 오타 의심·중복 학생만 표시합니다.`);
  }finally{if(token===run){markBusy(false);render();}}
 }
 function csvSheet(rows,name){return {sheet:name,data:rows,merges:[],cells:rows.flatMap((row,r)=>row.map((value,c)=>({address:columnName(c)+(r+1),row:r+1,col:c,value:String(value),formula:false,rich:false})))};}

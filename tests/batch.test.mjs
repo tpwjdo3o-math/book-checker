@@ -5,7 +5,7 @@ const isbn='9788936434267';
 test('ISBN 검증과 제목·저자 동시 오타 추천, 미제공은 확인 못함',()=>{
  assert.ok(hasISBN(isbn));assert.ok(!hasISBN('9788936434260'));assert.ok(!hasISBN(''));
  const original={title:'아몬트',author:'손원펑'},book={title:'아몬드',author:'손원평',isbn};
- assert.equal(assess(original,[book]).state,'typo');assert.equal(assess(book,[book]).state,'ok');assert.equal(assess(book,[{...book,isbn:''}]).state,'unknown');
+ assert.equal(assess(original,[book]).state,'typo');assert.equal(assess(book,[book]).state,'ok');assert.equal(assess(book,[{...book,isbn:''}]).state,'review');
  assert.equal(assess(original,[{...book,author:'Hesse / 손원평'}]).state,'unknown');
 });
 test('학생별 자동 연결, 괄호 오류 보존, 한 셀 중 해당 책만 수정',()=>{

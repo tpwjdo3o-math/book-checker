@@ -23,8 +23,8 @@ export function parseEntries(text){
   }
   return {books,issues};
 }
-export function rankCandidates(entry,catalog){
-  return catalog.map(book=>{const titleScore=similarity(entry.title,book.title),authorScore=similarity(entry.author,book.author);return {...book,titleScore,authorScore,score:.75*titleScore+.25*authorScore,exact:normalize(entry.title)===normalize(book.title)&&normalize(entry.author)===normalize(book.author)};}).filter(b=>b.titleScore>=.42&&(b.score>=.5||b.authorScore===1)).sort((a,b)=>b.score-a.score).slice(0,5);
+export function rankCandidates(entry,catalog,limit=5){
+  return catalog.map(book=>{const titleScore=similarity(entry.title,book.title),authorScore=similarity(entry.author,book.author);return {...book,titleScore,authorScore,score:.75*titleScore+.25*authorScore,exact:normalize(entry.title)===normalize(book.title)&&normalize(entry.author)===normalize(book.author)};}).filter(b=>b.titleScore>=.42&&(b.score>=.5||b.authorScore===1)).sort((a,b)=>b.score-a.score).slice(0,limit);
 }
 export function csvCell(value){const s=String(value??'');return '"'+(/^[\s]*[=+@-]/.test(s)?"'"+s:s).replaceAll('"','""')+'"';}
 export function parseCSV(text){

@@ -1,7 +1,7 @@
 import {parseEntries,rankCandidates,normalize} from './core.mjs';
 import {attachOrigins,columnText,detectColumns} from './workbook.mjs';
 export function hasISBN(value){
- const parts=String(value||'').split(/\s*\/\s*|[,;\n]/);
+ const parts=String(value||'').match(/(?<!\d)(?:97[89](?:[- ]?\d){10}|\d(?:[- ]?\d){8}[- ]?[\dXx])(?!\d)/g)||[];
  return parts.some(part=>{const s=part.replace(/[^\dXx]/g,'').toUpperCase();if(/^\d{13}$/.test(s))return [...s].reduce((n,c,i)=>n+Number(c)*(i%2?3:1),0)%10===0;if(/^\d{9}[\dX]$/.test(s))return [...s].reduce((n,c,i)=>n+(c==='X'?10:Number(c))*(10-i),0)%11===0;return false;});
 }
 export function prepareSheet(sheet){
@@ -18,14 +18,21 @@ export function prepareSheet(sheet){
  return {records:[...records.values()],mapping};
 }
 export function assess(entry,books){
- const candidates=rankCandidates(entry,books).filter(b=>/[가-힣]/.test(b.title));
+ const all=rankCandidates(entry,books,100).filter(b=>/[가-힣]/.test(b.title)),candidates=all.slice(0,5);
  const usable=b=>hasISBN(b.isbn)&&/[가-힣]/.test(b.author||'')&&!/[A-Za-z]/.test(b.author)&&!b.author.includes(' / ');
- const exact=candidates.find(b=>b.exact&&usable(b));if(exact)return {state:'ok',candidate:exact,candidates};
- const choices=candidates.filter(b=>usable(b)&&b.titleScore>=.65&&b.authorScore>=.6&&b.score>=.72);
+ const exact=all.find(b=>b.exact&&usable(b));if(exact)return {state:'ok',candidate:exact,candidates,reason:'exact',titleFound:true};
+ const exactTitles=all.filter(b=>usable(b)&&b.titleScore===1),uniqueAuthor=new Set(exactTitles.map(b=>normalize(b.author))).size===1;
+ const choices=all.filter(b=>usable(b)&&b.titleScore>=.65&&b.score>=.72&&(b.authorScore>=.6||b.titleScore===1&&uniqueAuthor));
  const best=choices[0],different=best&&choices.find(b=>normalize(b.title)!==normalize(best.title)||normalize(b.author)!==normalize(best.author));
- if(best&&(!different||best.score-different.score>=.06))return {state:'typo',candidate:best,candidates};
- return {state:'unknown',candidate:null,candidates};
+ if(best&&(!different||best.score-different.score>=.06))return {state:'typo',candidate:best,candidates,reason:'suggestion',titleFound:best.titleScore>=.9};
+ const found=all.find(b=>b.titleScore>=.9);
+ if(found){
+  const reason=!hasISBN(found.isbn)?'isbn_missing':!found.author?'author_missing':/[A-Za-z]/.test(found.author)?'author_language':found.author.includes(' / ')||/\s외\s*\d*\s*(?:명|인)?$/.test(entry.author)?'coauthors':'author_review';
+  return {state:'review',candidate:null,candidates,evidence:found,reason,titleFound:true};
+ }
+ return {state:'unknown',candidate:null,candidates,reason:books.length?'no_close_title':'no_results',titleFound:false};
 }
+export const reasonText={isbn_missing:'책 제목은 찾았지만 ISBN이 미제공되었거나 확인되지 않습니다.',author_missing:'책 제목은 찾았지만 저자 정보가 없습니다.',author_language:'책 제목은 찾았지만 저자가 외국어로 제공되어 한글 표기를 확인하지 못했습니다.',coauthors:'책 제목은 찾았습니다. 공저자·역자가 함께 있어 저자 표기를 추가 확인해야 합니다.',author_review:'책 제목은 찾았지만 입력한 저자와 일치 여부를 확정하지 못했습니다.',no_close_title:'응답 안에서 충분히 비슷한 제목을 찾지 못했습니다.',no_results:'도서관 검색 결과가 없습니다.',lookup_error:'검색 연결에 실패했습니다.',quota:'검색 한도로 인해 조회하지 못했습니다.'};
 export function recordText(record,decisions){
  let value=record.original;
  const edits=record.entries.filter(e=>decisions.has(e.index)&&e.origin).map(e=>({start:e.origin.start,end:e.origin.end,value:decisions.get(e.index)})).sort((a,b)=>b.start-a.start);
